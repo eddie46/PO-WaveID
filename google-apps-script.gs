@@ -1,117 +1,155 @@
 /**
- * GOOGLE APPS SCRIPT FOR PO-WAVEID
+ * GOOGLE APPS SCRIPT FOR PO-WAVEID (PCB & MERCHANDISE - OPSI B: TAB TERPISAH)
  * Paste this into Extensions > Apps Script in your Google Sheet
  * Then Deploy > Manage deployments > Edit (pencil icon) > Version: New version > Deploy
  */
 
-const CONFIG = {
-  sheetNameOrders: 'Orders',
-  sheetNameProducts: 'Products',
-  sheetNameDana: 'DanaConfig',
-  sheetNameWA: 'WhatsAppConfig',
-  sheetNameExpenses: 'Expenses',
-  sheetNameSettings: 'Settings'
+const SHEETS_BY_SCOPE = {
+  pcb: {
+    orders: 'Orders',
+    products: 'Products',
+    dana: 'DanaConfig',
+    wa: 'WhatsAppConfig',
+    expenses: 'Expenses',
+    settings: 'Settings'
+  },
+  merch: {
+    orders: 'MerchOrders',
+    products: 'MerchProducts',
+    dana: 'MerchDanaConfig',
+    wa: 'MerchWAConfig',
+    expenses: 'MerchExpenses',
+    settings: 'MerchSettings'
+  }
 };
 
-function setup() {
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
-  
-  if (!ss.getSheetByName(CONFIG.sheetNameOrders)) {
-    const s = ss.insertSheet(CONFIG.sheetNameOrders);
+function getScopeSheets(scope) {
+  return scope === 'merch' ? SHEETS_BY_SCOPE.merch : SHEETS_BY_SCOPE.pcb;
+}
+
+function ensureScopeSheets(ss, cfg) {
+  if (!ss.getSheetByName(cfg.orders)) {
+    const s = ss.insertSheet(cfg.orders);
     s.appendRow(['id', 'po_number', 'customer_name', 'customer_phone', 'total_price', 'payment_status', 'items_json', 'raw_data_json', 'created_at']);
     s.setFrozenRows(1);
   }
-  
-  // 1. Tabel Pengaturan Harga & Stok Barang Katalog
-  if (!ss.getSheetByName(CONFIG.sheetNameProducts)) {
-    const s = ss.insertSheet(CONFIG.sheetNameProducts);
-    s.appendRow(['id', 'name', 'price', 'stock', 'maxPerOrder', 'isActive', 'description']);
+
+  // 1. Tabel Pengaturan Harga, Stok & Varian Ukuran Barang Katalog
+  if (!ss.getSheetByName(cfg.products)) {
+    const s = ss.insertSheet(cfg.products);
+    s.appendRow(['id', 'name', 'price', 'stock', 'maxPerOrder', 'isActive', 'description', 'sizes_json']);
     s.setFrozenRows(1);
   }
-  
+
   // 2. Tabel Pengaturan Pembayaran DANA & QRIS
-  if (!ss.getSheetByName(CONFIG.sheetNameDana)) {
-    const s = ss.insertSheet(CONFIG.sheetNameDana);
+  if (!ss.getSheetByName(cfg.dana)) {
+    const s = ss.insertSheet(cfg.dana);
     s.appendRow(['danaPhone', 'danaAccountName', 'autoDeductStock', 'qrisImageUrl', 'updatedAt']);
     s.setFrozenRows(1);
   }
 
   // 3. Tabel Tujuan WhatsApp Penerima Pesanan
-  if (!ss.getSheetByName(CONFIG.sheetNameWA)) {
-    const s = ss.insertSheet(CONFIG.sheetNameWA);
+  if (!ss.getSheetByName(cfg.wa)) {
+    const s = ss.insertSheet(cfg.wa);
     s.appendRow(['mode', 'phoneNumber', 'groupLink', 'groupName', 'paidGroupLink', 'paidGroupName', 'updatedAt']);
     s.setFrozenRows(1);
   }
 
-  if (!ss.getSheetByName(CONFIG.sheetNameExpenses)) {
-    const s = ss.insertSheet(CONFIG.sheetNameExpenses);
+  if (!ss.getSheetByName(cfg.expenses)) {
+    const s = ss.insertSheet(cfg.expenses);
     s.appendRow(['id', 'date', 'title', 'category', 'amount', 'paymentMethod', 'recipientOrVendor', 'notes', 'created_at']);
     s.setFrozenRows(1);
   }
 
-  if (!ss.getSheetByName(CONFIG.sheetNameSettings)) {
-    const s = ss.insertSheet(CONFIG.sheetNameSettings);
+  if (!ss.getSheetByName(cfg.settings)) {
+    const s = ss.insertSheet(cfg.settings);
     s.appendRow(['key', 'value_json']);
     s.setFrozenRows(1);
   }
 }
 
-function saveDanaSheet(ss, cfg) {
-  const sheet = ss.getSheetByName(CONFIG.sheetNameDana);
-  if (!sheet) return;
-  sheet.clearContents();
-  sheet.appendRow(['danaPhone', 'danaAccountName', 'autoDeductStock', 'qrisImageUrl', 'updatedAt']);
-  // Prefix phone with apostrophe so Google Sheets preserves leading zero (e.g. '0812...)
-  const phoneStr = cfg.danaPhone ? "'" + String(cfg.danaPhone).replace(/^'+/, '') : '';
-  sheet.appendRow([
-    phoneStr,
-    cfg.danaAccountName || '',
-    cfg.autoDeductStock !== false,
-    cfg.qrisImageUrl && String(cfg.qrisImageUrl).length <= 45000 ? cfg.qrisImageUrl : '',
-    new Date().toISOString()
-  ]);
+function setup() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  ensureScopeSheets(ss, SHEETS_BY_SCOPE.pcb);
+  ensureScopeSheets(ss, SHEETS_BY_SCOPE.merch);
 }
 
-function saveWASheet(ss, cfg) {
-  const sheet = ss.getSheetByName(CONFIG.sheetNameWA);
+function saveDanaSheet(ss, sheetName, cfg) {
+  const sheet = ss.getSheetByName(sheetName);
   if (!sheet) return;
   sheet.clearContents();
-  sheet.appendRow(['mode', 'phoneNumber', 'groupLink', 'groupName', 'paidGroupLink', 'paidGroupName', 'updatedAt']);
+  const phoneStr = cfg.danaPhone ? "'" + String(cfg.danaPhone).replace(/^'+/, '') : '';
+  const rows = [
+    ['danaPhone', 'danaAccountName', 'autoDeductStock', 'qrisImageUrl', 'updatedAt'],
+    [
+      phoneStr,
+      cfg.danaAccountName || '',
+      cfg.autoDeductStock !== false,
+      cfg.qrisImageUrl && String(cfg.qrisImageUrl).length <= 45000 ? cfg.qrisImageUrl : '',
+      new Date().toISOString()
+    ]
+  ];
+  sheet.getRange(1, 1, rows.length, rows[0].length).setValues(rows);
+}
+
+function saveWASheet(ss, sheetName, cfg) {
+  const sheet = ss.getSheetByName(sheetName);
+  if (!sheet) return;
+  sheet.clearContents();
   const phoneStr = cfg.phoneNumber ? "'" + String(cfg.phoneNumber).replace(/^'+/, '') : '';
-  sheet.appendRow([
-    cfg.mode || 'group_link',
-    phoneStr,
-    cfg.groupLink || '',
-    cfg.groupName || '',
-    cfg.paidGroupLink || '',
-    cfg.paidGroupName || '',
-    new Date().toISOString()
-  ]);
+  const rows = [
+    ['mode', 'phoneNumber', 'groupLink', 'groupName', 'paidGroupLink', 'paidGroupName', 'updatedAt'],
+    [
+      cfg.mode || 'group_link',
+      phoneStr,
+      cfg.groupLink || '',
+      cfg.groupName || '',
+      cfg.paidGroupLink || '',
+      cfg.paidGroupName || '',
+      new Date().toISOString()
+    ]
+  ];
+  sheet.getRange(1, 1, rows.length, rows[0].length).setValues(rows);
+}
+
+function saveProductsSheet(ss, sheetName, products) {
+  const sheet = ss.getSheetByName(sheetName);
+  if (!sheet) return;
+  sheet.clearContents();
+  const rows = [['id', 'name', 'price', 'stock', 'maxPerOrder', 'isActive', 'description', 'sizes_json']];
+  (products || []).forEach(p => {
+    const sizesStr = Array.isArray(p.sizes) && p.sizes.length > 0 ? JSON.stringify(p.sizes) : '';
+    rows.push([p.id, p.name, p.price, p.stock, p.maxPerOrder, p.isActive, p.description || '', sizesStr]);
+  });
+  sheet.getRange(1, 1, rows.length, rows[0].length).setValues(rows);
 }
 
 function doPost(e) {
-  const result = { success: false, message: '' };
+  const result = { success: false, message: '', scope: 'pcb' };
   const lock = LockService.getScriptLock();
   try {
     lock.waitLock(25000);
-    setup(); // Ensure all sheets exist before processing
+    setup(); // Ensure all PCB & Merch sheets exist before processing
     const payload = JSON.parse(e.postData.contents);
     const action = payload.action;
+    const scope = payload.scope === 'merch' ? 'merch' : 'pcb';
+    result.scope = scope;
+    const S = getScopeSheets(scope);
     const ss = SpreadsheetApp.getActiveSpreadsheet();
 
     if (action === 'upsertOrder') {
       const order = payload.data;
-      const sheet = ss.getSheetByName(CONFIG.sheetNameOrders);
+      const sheet = ss.getSheetByName(S.orders);
       const data = sheet.getDataRange().getValues();
       let rowIndex = -1;
-      
+
       for (let i = 1; i < data.length; i++) {
         if (data[i][0] == order.id) {
           rowIndex = i + 1;
           break;
         }
       }
-      
+
       const rowData = [
         order.id,
         order.poNumber,
@@ -123,7 +161,7 @@ function doPost(e) {
         JSON.stringify(order),
         order.createdAt || new Date().toISOString()
       ];
-      
+
       if (rowIndex > 0) {
         sheet.getRange(rowIndex, 1, 1, rowData.length).setValues([rowData]);
       } else {
@@ -134,7 +172,7 @@ function doPost(e) {
 
     if (action === 'deleteOrder') {
       const id = payload.id;
-      const sheet = ss.getSheetByName(CONFIG.sheetNameOrders);
+      const sheet = ss.getSheetByName(S.orders);
       const data = sheet.getDataRange().getValues();
       for (let i = data.length - 1; i >= 1; i--) {
         if (data[i][0] == id) {
@@ -146,7 +184,7 @@ function doPost(e) {
 
     if (action === 'upsertExpense') {
       const exp = payload.data;
-      const sheet = ss.getSheetByName(CONFIG.sheetNameExpenses);
+      const sheet = ss.getSheetByName(S.expenses);
       const data = sheet.getDataRange().getValues();
       let rowIndex = -1;
       for (let i = 1; i < data.length; i++) {
@@ -156,8 +194,8 @@ function doPost(e) {
         }
       }
       const rowData = [
-        exp.id, exp.date, exp.title, exp.category, exp.amount, 
-        exp.paymentMethod, exp.recipientOrVendor, exp.notes, 
+        exp.id, exp.date, exp.title, exp.category, exp.amount,
+        exp.paymentMethod, exp.recipientOrVendor, exp.notes,
         exp.createdAt || new Date().toISOString()
       ];
       if (rowIndex > 0) {
@@ -170,7 +208,7 @@ function doPost(e) {
 
     if (action === 'deleteExpense') {
       const id = payload.id;
-      const sheet = ss.getSheetByName(CONFIG.sheetNameExpenses);
+      const sheet = ss.getSheetByName(S.expenses);
       const data = sheet.getDataRange().getValues();
       for (let i = data.length - 1; i >= 1; i--) {
         if (data[i][0] == id) {
@@ -180,53 +218,40 @@ function doPost(e) {
       result.success = true;
     }
 
-    // 1. Simpan Tabel Products (Pengaturan Harga & Stok Barang Katalog)
+    // 1. Simpan Tabel Products / MerchProducts
     if (action === 'saveProducts') {
-      const products = payload.data || [];
-      const sheet = ss.getSheetByName(CONFIG.sheetNameProducts);
-      sheet.clearContents();
-      const rows = [['id', 'name', 'price', 'stock', 'maxPerOrder', 'isActive', 'description']];
-      products.forEach(p => {
-        rows.push([p.id, p.name, p.price, p.stock, p.maxPerOrder, p.isActive, p.description]);
-      });
-      sheet.getRange(1, 1, rows.length, rows[0].length).setValues(rows);
+      saveProductsSheet(ss, S.products, payload.data || []);
       result.success = true;
     }
 
-    // 2. Simpan Tabel DanaConfig (Pengaturan Pembayaran DANA & QRIS)
+    // 2. Simpan Tabel DanaConfig / MerchDanaConfig
     if (action === 'saveDanaConfig') {
       const cfg = payload.data || payload.value || payload;
-      saveDanaSheet(ss, cfg);
+      saveDanaSheet(ss, S.dana, cfg);
       result.success = true;
     }
 
-    // 3. Simpan Tabel WhatsAppConfig (Tujuan WhatsApp Penerima Pesanan)
+    // 3. Simpan Tabel WhatsAppConfig / MerchWAConfig
     if (action === 'saveWAConfig') {
       const cfg = payload.data || payload.value || payload;
-      saveWASheet(ss, cfg);
+      saveWASheet(ss, S.wa, cfg);
       result.success = true;
     }
 
-    // Backward-compatible saveSetting (juga otomatis menulis ke tabel DanaConfig & WhatsAppConfig)
+    // Backward-compatible saveSetting
     if (action === 'saveSetting') {
       const { key, value } = payload;
       if ((key === 'adminConfig' || key === 'danaConfig_v2') && value) {
-        saveDanaSheet(ss, value);
+        saveDanaSheet(ss, S.dana, value);
         if (Array.isArray(value.products)) {
-          const prodSheet = ss.getSheetByName(CONFIG.sheetNameProducts);
-          prodSheet.clearContents();
-          const prodRows = [['id', 'name', 'price', 'stock', 'maxPerOrder', 'isActive', 'description']];
-          value.products.forEach(p => {
-            prodRows.push([p.id, p.name, p.price, p.stock, p.maxPerOrder, p.isActive, p.description]);
-          });
-          prodSheet.getRange(1, 1, prodRows.length, prodRows[0].length).setValues(prodRows);
+          saveProductsSheet(ss, S.products, value.products);
         }
       }
       if ((key === 'waConfig' || key === 'waConfig_v2') && value) {
-        saveWASheet(ss, value);
+        saveWASheet(ss, S.wa, value);
       }
 
-      const sheet = ss.getSheetByName(CONFIG.sheetNameSettings);
+      const sheet = ss.getSheetByName(S.settings);
       const data = sheet.getDataRange().getValues();
       for (let i = data.length - 1; i >= 1; i--) {
         if (data[i][0] == key) {
@@ -240,7 +265,7 @@ function doPost(e) {
 
     if (action === 'saveAllOrders') {
       const orders = payload.data || [];
-      const sheet = ss.getSheetByName(CONFIG.sheetNameOrders);
+      const sheet = ss.getSheetByName(S.orders);
       sheet.clearContents();
       const rows = [['id', 'po_number', 'customer_name', 'customer_phone', 'total_price', 'payment_status', 'items_json', 'raw_data_json', 'created_at']];
       orders.forEach(order => {
@@ -263,14 +288,14 @@ function doPost(e) {
 
     if (action === 'saveAllExpenses') {
       const expenses = payload.data || [];
-      const sheet = ss.getSheetByName(CONFIG.sheetNameExpenses);
+      const sheet = ss.getSheetByName(S.expenses);
       sheet.clearContents();
       const rows = [['id', 'date', 'title', 'category', 'amount', 'paymentMethod', 'recipientOrVendor', 'notes', 'created_at']];
       expenses.forEach(exp => {
         if (!exp || exp.id === 'id') return;
         rows.push([
-          exp.id, exp.date, exp.title, exp.category, exp.amount, 
-          exp.paymentMethod, exp.recipientOrVendor, exp.notes, 
+          exp.id, exp.date, exp.title, exp.category, exp.amount,
+          exp.paymentMethod, exp.recipientOrVendor, exp.notes,
           exp.createdAt || new Date().toISOString()
         ]);
       });
@@ -300,12 +325,15 @@ function safeParseJson(str, fallback) {
 
 function doGet(e) {
   try {
-    setup(); // Ensure all sheets exist before reading
+    setup(); // Ensure all PCB & Merch sheets exist before reading
     const ss = SpreadsheetApp.getActiveSpreadsheet();
     const action = e && e.parameter ? e.parameter.action : 'getData';
-    
+    const scope = e && e.parameter && e.parameter.scope === 'merch' ? 'merch' : 'pcb';
+    const S = getScopeSheets(scope);
+
     if (action === 'getData' || !action) {
       const data = {
+        scope: scope,
         orders: [],
         products: [],
         danaConfig: null,
@@ -313,14 +341,13 @@ function doGet(e) {
         expenses: [],
         settings: {}
       };
-      
+
       // Get Orders
-      const orderSheet = ss.getSheetByName(CONFIG.sheetNameOrders);
+      const orderSheet = ss.getSheetByName(S.orders);
       if (orderSheet) {
         const rows = orderSheet.getDataRange().getValues();
         for (let i = 1; i < rows.length; i++) {
           if (!rows[i][0] && !rows[i][1]) continue;
-          // Skip accidental duplicate header rows in the sheet
           if (String(rows[i][0]).toLowerCase() === 'id' || String(rows[i][1]).toLowerCase() === 'po_number' || String(rows[i][6]).toLowerCase() === 'items_json') {
             continue;
           }
@@ -353,6 +380,7 @@ function doGet(e) {
 
           data.orders.push(Object.assign({}, raw, {
             id: colId || raw.id,
+            scope: scope,
             poNumber: colPo || raw.poNumber,
             customerName: colName || raw.customerName,
             customerPhone: colPhone || String(raw.customerPhone || '').replace(/^'+/, ''),
@@ -363,13 +391,23 @@ function doGet(e) {
           }));
         }
       }
-      
-      // 1. Get Products (Tabel Pengaturan Harga & Stok Barang Katalog)
-      const prodSheet = ss.getSheetByName(CONFIG.sheetNameProducts);
+
+      // 1. Get Products (Tabel Pengaturan Harga, Stok & Varian Ukuran)
+      const prodSheet = ss.getSheetByName(S.products);
       if (prodSheet) {
         const rows = prodSheet.getDataRange().getValues();
         for (let i = 1; i < rows.length; i++) {
           if (!rows[i][0] || String(rows[i][0]).toLowerCase() === 'id') continue;
+          const rawSizes = rows[i].length > 7 ? rows[i][7] : '';
+          let parsedSizes = [];
+          if (rawSizes) {
+            const asJson = safeParseJson(String(rawSizes), null);
+            if (Array.isArray(asJson)) {
+              parsedSizes = asJson.map(s => String(s).trim()).filter(Boolean);
+            } else {
+              parsedSizes = String(rawSizes).split(',').map(s => s.trim()).filter(Boolean);
+            }
+          }
           data.products.push({
             id: String(rows[i][0]),
             name: String(rows[i][1] || ''),
@@ -377,13 +415,14 @@ function doGet(e) {
             stock: Number(rows[i][3]) || 0,
             maxPerOrder: Number(rows[i][4]) || 1,
             isActive: rows[i][5] === true || String(rows[i][5]).toUpperCase() === 'TRUE',
-            description: String(rows[i][6] || '')
+            description: String(rows[i][6] || ''),
+            sizes: parsedSizes
           });
         }
       }
 
       // Get Legacy Settings first (fallback)
-      const setSheet = ss.getSheetByName(CONFIG.sheetNameSettings);
+      const setSheet = ss.getSheetByName(S.settings);
       if (setSheet) {
         const rows = setSheet.getDataRange().getValues();
         for (let i = 1; i < rows.length; i++) {
@@ -396,8 +435,8 @@ function doGet(e) {
         }
       }
 
-      // 2. Get DanaConfig (Tabel Pengaturan Pembayaran DANA & QRIS) - Prioritas Utama
-      const danaSheet = ss.getSheetByName(CONFIG.sheetNameDana);
+      // 2. Get DanaConfig / MerchDanaConfig - Prioritas Utama
+      const danaSheet = ss.getSheetByName(S.dana);
       if (danaSheet) {
         const rows = danaSheet.getDataRange().getValues();
         for (let i = 1; i < rows.length; i++) {
@@ -416,8 +455,8 @@ function doGet(e) {
         }
       }
 
-      // 3. Get WhatsAppConfig (Tabel Tujuan WhatsApp Penerima Pesanan) - Prioritas Utama
-      const waSheet = ss.getSheetByName(CONFIG.sheetNameWA);
+      // 3. Get WhatsAppConfig / MerchWAConfig - Prioritas Utama
+      const waSheet = ss.getSheetByName(S.wa);
       if (waSheet) {
         const rows = waSheet.getDataRange().getValues();
         for (let i = 1; i < rows.length; i++) {
@@ -437,7 +476,7 @@ function doGet(e) {
       }
 
       // Get Expenses
-      const expSheet = ss.getSheetByName(CONFIG.sheetNameExpenses);
+      const expSheet = ss.getSheetByName(S.expenses);
       if (expSheet) {
         const rows = expSheet.getDataRange().getValues();
         for (let i = 1; i < rows.length; i++) {
@@ -458,7 +497,7 @@ function doGet(e) {
 
       return ContentService.createTextOutput(JSON.stringify(data)).setMimeType(ContentService.MimeType.JSON);
     }
-    
+
     return ContentService.createTextOutput(JSON.stringify({ success: false, message: 'Invalid action' })).setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
     return ContentService.createTextOutput(JSON.stringify({

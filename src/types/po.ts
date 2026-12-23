@@ -103,6 +103,8 @@ export interface GitHubSyncConfig {
   lastSyncTime?: string;
 }
 
+export type POScope = 'pcb' | 'merch';
+
 // Simple PO Types for streamlined WhatsApp order flow
 export interface SimplePOItem {
   id: string;
@@ -110,12 +112,14 @@ export interface SimplePOItem {
   quantity: number;
   unitPrice?: number;
   subtotal?: number;
+  size?: string;
   notes?: string;
 }
 
 export interface SimplePOOrder {
   id: string;
   poNumber: string;
+  scope?: POScope;
   createdAt: string;
   items: SimplePOItem[];
   totalPrice?: number;
@@ -156,6 +160,9 @@ export interface ProductSetting {
   maxPerOrder: number;
   isActive: boolean;
   description: string;
+  sizes?: string[];
+  imageUrl?: string;
+  preview3dUrl?: string;
 }
 
 export interface AdminStoreConfig {

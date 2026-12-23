@@ -25,7 +25,12 @@ export function formatSimpleOrderForWA(order: SimplePOOrder, danaPhone?: string)
     ? items.map((item, idx) => {
         const price = item.unitPrice ?? 100;
         const subtotal = item.subtotal ?? (price * (item.quantity || 1));
-        return `  ${idx + 1}. *${item.name || 'Produk'}* (${item.quantity || 1} unit @ Rp ${price.toLocaleString('id-ID')}) = *Rp ${subtotal.toLocaleString('id-ID')}*`;
+        const baseName = item.name || 'Produk';
+        const sizeLabel =
+          item.size && !baseName.toLowerCase().includes(item.size.toLowerCase())
+            ? ` (Ukuran: ${item.size})`
+            : '';
+        return `  ${idx + 1}. *${baseName}${sizeLabel}* (${item.quantity || 1} unit @ Rp ${price.toLocaleString('id-ID')}) = *Rp ${subtotal.toLocaleString('id-ID')}*`;
       }).join('\n')
     : '  -';
 
@@ -34,7 +39,10 @@ export function formatSimpleOrderForWA(order: SimplePOOrder, danaPhone?: string)
     return acc + (it.subtotal ?? (price * (it.quantity || 1)));
   }, 0);
 
-  let text = `📦 *PO WaveID-PURCHASE ORDER*\n`;
+  const isMerch = order.scope === 'merch' || (order.poNumber || '').toUpperCase().startsWith('POM-');
+  let text = isMerch
+    ? `👕 *PO WaveID-MERCHANDISE*\n`
+    : `📦 *PO WaveID-PURCHASE ORDER*\n`;
   text += `━━━━━━━━━━━━━━━━━━━━\n`;
   text += `*No. PO:* \`${order.poNumber}\`\n`;
   text += `*Waktu:* ${dateFormatted} WIB\n\n`;

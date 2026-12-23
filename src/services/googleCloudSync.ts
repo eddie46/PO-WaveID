@@ -1,8 +1,7 @@
-import { SimplePOOrder, WAConfig, AdminStoreConfig, ShippingStatus, OperationalExpense, ProductSetting } from '../types/po';
+import { SimplePOOrder, WAConfig, AdminStoreConfig, ShippingStatus, OperationalExpense, ProductSetting, POScope } from '../types/po';
 import { simpleStorage } from './storage';
 import {
   getGoogleSheetsUrl,
-  saveGoogleSheetsUrl,
   upsertOrderToSheets,
   deleteOrderFromSheets,
   upsertExpenseToSheets,
@@ -14,49 +13,52 @@ import {
   saveAllOrdersToSheets,
   saveAllExpensesToSheets,
   subscribeToSheetsRealtime,
-  fetchAllDataFromSheets
 } from './googleSheetsSync';
 
 /**
  * PURE GOOGLE SHEETS DISPATCHER
- * Every local change is synced to Google Sheets.
- * Real-time updates are polled from Google Sheets.
+ * Supports separate scopes: 'pcb' (PO PCB & Komponen) and 'merch' (PO Merchandise).
+ * Every local change is synced to the matching tabs in Google Sheets.
  */
 
 function isSheetsActive(): boolean {
   return !!getGoogleSheetsUrl();
 }
 
-let isSavingSettings = false;
-let lastSavedSettingsAt = 0;
+const isSavingByScope: Record<POScope, boolean> = { pcb: false, merch: false };
+const lastSavedAtByScope: Record<POScope, number> = { pcb: 0, merch: 0 };
 
 /**
- * Subscribe to all data from Google Sheets
+ * Subscribe to all data from Google Sheets for the given scope
  */
 export function subscribeToOrders(
   onData: (orders: SimplePOOrder[]) => void,
   onAdminConfig?: (cfg: AdminStoreConfig) => void,
-  onWAConfig?: (cfg: WAConfig) => void
+  onWAConfig?: (cfg: WAConfig) => void,
+  scope: POScope = 'pcb',
+  onScopeUnsupported?: () => void
 ): () => void {
   return subscribeToSheetsRealtime((data) => {
-    console.log('Realtime sync received data:', data);
-    
+    if (data.scopeUnsupported) {
+      if (onScopeUnsupported) onScopeUnsupported();
+      return;
+    }
+
     // Skip overwriting orders, settings & products if a save/resequence is currently in-flight or just completed (< 8s ago)
-    if (isSavingSettings || Date.now() - lastSavedSettingsAt < 8000) {
-      console.log('Skipping poll update because local save/resequence is in-flight or recent.');
+    if (isSavingByScope[scope] || Date.now() - lastSavedAtByScope[scope] < 8000) {
       return;
     }
 
     // 1. Sync Orders (Allow empty array)
-    if (data.orders) {
-      simpleStorage.saveOrders(data.orders);
+    if (Array.isArray(data.orders)) {
+      simpleStorage.saveOrders(data.orders, scope);
       onData(data.orders);
     }
 
     // 2. Sync Admin Config (from DanaConfig table, danaConfig_v2, or Settings fallback) & Products (from Products table)
     const cloudAdmin = data.danaConfig || data.settings?.danaConfig_v2 || data.settings?.adminConfig;
     if (onAdminConfig && (cloudAdmin || Array.isArray(data.products))) {
-      const currentAdmin = simpleStorage.getAdminConfig();
+      const currentAdmin = simpleStorage.getAdminConfig(scope);
 
       let mergedProducts = currentAdmin.products;
       if (Array.isArray(data.products) && data.products.length > 0) {
@@ -69,7 +71,7 @@ export function subscribeToOrders(
           }
         }
         mergedProducts = uniqueProds;
-      } else if (Array.isArray((cloudAdmin as any)?.products)) {
+      } else if (Array.isArray((cloudAdmin as any)?.products) && (cloudAdmin as any).products.length > 0) {
         mergedProducts = (cloudAdmin as any).products;
       }
 
@@ -95,14 +97,14 @@ export function subscribeToOrders(
         products: mergedProducts,
       };
 
-      simpleStorage.saveAdminConfig(updatedAdmin);
+      simpleStorage.saveAdminConfig(updatedAdmin, scope);
       onAdminConfig(updatedAdmin);
     }
 
     // 3. Sync WA Config (from WhatsAppConfig table, waConfig_v2, or Settings fallback)
     const cloudWA = data.waConfig || data.settings?.waConfig_v2 || data.settings?.waConfig;
     if (cloudWA && onWAConfig && typeof cloudWA === 'object') {
-      const currentWA = simpleStorage.getWAConfig();
+      const currentWA = simpleStorage.getWAConfig(scope);
       const updatedWA: WAConfig = {
         ...currentWA,
         ...cloudWA,
@@ -128,74 +130,79 @@ export function subscribeToOrders(
             ? String(cloudWA.paidGroupName)
             : currentWA.paidGroupName || cloudWA.paidGroupName || '',
       };
-      simpleStorage.saveWAConfig(updatedWA);
+      simpleStorage.saveWAConfig(updatedWA, scope);
       onWAConfig(updatedWA);
     }
-  });
+  }, scope);
 }
 
 /**
  * Save or update an order
  */
-export async function saveOrderCloud(order: SimplePOOrder): Promise<void> {
-  const local = simpleStorage.getOrders();
-  const idx = local.findIndex((o) => o.id === order.id);
+export async function saveOrderCloud(order: SimplePOOrder, scope: POScope = 'pcb'): Promise<void> {
+  const scopedOrder: SimplePOOrder = { ...order, scope };
+  const local = simpleStorage.getOrders(scope);
+  const idx = local.findIndex((o) => o.id === scopedOrder.id);
   if (idx >= 0) {
-    local[idx] = order;
+    local[idx] = scopedOrder;
   } else {
-    local.unshift(order);
+    local.unshift(scopedOrder);
   }
-  simpleStorage.saveOrders(local);
+  simpleStorage.saveOrders(local, scope);
 
   if (isSheetsActive()) {
-    upsertOrderToSheets(order).catch(e => console.warn('Sheets sync failed', e));
+    upsertOrderToSheets(scopedOrder, scope).catch((e) => console.warn('Sheets sync failed', e));
   }
 }
 
 /**
  * Delete an order
  */
-export async function deleteOrderCloud(orderId: string): Promise<void> {
-  const local = simpleStorage.getOrders().filter((o) => o.id !== orderId);
-  simpleStorage.saveOrders(local);
+export async function deleteOrderCloud(orderId: string, scope: POScope = 'pcb'): Promise<void> {
+  const local = simpleStorage.getOrders(scope).filter((o) => o.id !== orderId);
+  simpleStorage.saveOrders(local, scope);
 
   if (isSheetsActive()) {
-    deleteOrderFromSheets(orderId).catch(e => console.warn('Sheets delete failed', e));
+    deleteOrderFromSheets(orderId, scope).catch((e) => console.warn('Sheets delete failed', e));
   }
 }
 
 /**
  * Save Admin Store Config (saves to DanaConfig table, Products table, danaConfig_v2, and Settings fallback)
  */
-export async function saveAdminConfigCloud(config: AdminStoreConfig): Promise<AdminStoreConfig> {
-  isSavingSettings = true;
-  lastSavedSettingsAt = Date.now();
-  simpleStorage.saveAdminConfig(config);
+export async function saveAdminConfigCloud(
+  config: AdminStoreConfig,
+  scope: POScope = 'pcb'
+): Promise<AdminStoreConfig> {
+  isSavingByScope[scope] = true;
+  lastSavedAtByScope[scope] = Date.now();
+  simpleStorage.saveAdminConfig(config, scope);
   try {
     if (isSheetsActive()) {
-      console.log('Sending DanaConfig & Products payload to Sheets:', config);
       const safeSheetConfig: AdminStoreConfig = {
         ...config,
         qrisImageUrl:
-          config.qrisImageUrl && config.qrisImageUrl.length > 45000
-            ? ''
-            : config.qrisImageUrl,
+          config.qrisImageUrl && config.qrisImageUrl.length > 45000 ? '' : config.qrisImageUrl,
       };
-      await saveDanaConfigToSheets(safeSheetConfig);
-      await saveSettingToSheets('danaConfig_v2', {
-        danaPhone: safeSheetConfig.danaPhone || '',
-        danaAccountName: safeSheetConfig.danaAccountName || '',
-        autoDeductStock: safeSheetConfig.autoDeductStock !== false,
-        qrisImageUrl: safeSheetConfig.qrisImageUrl || '',
-      });
-      await saveSettingToSheets('adminConfig', safeSheetConfig);
+      await saveDanaConfigToSheets(safeSheetConfig, scope);
+      await saveSettingToSheets(
+        'danaConfig_v2',
+        {
+          danaPhone: safeSheetConfig.danaPhone || '',
+          danaAccountName: safeSheetConfig.danaAccountName || '',
+          autoDeductStock: safeSheetConfig.autoDeductStock !== false,
+          qrisImageUrl: safeSheetConfig.qrisImageUrl || '',
+        },
+        scope
+      );
+      await saveSettingToSheets('adminConfig', safeSheetConfig, scope);
       if (config.products) {
-        await saveProductsToSheets(config.products);
+        await saveProductsToSheets(config.products, scope);
       }
     }
   } finally {
-    lastSavedSettingsAt = Date.now();
-    isSavingSettings = false;
+    lastSavedAtByScope[scope] = Date.now();
+    isSavingByScope[scope] = false;
   }
   return config;
 }
@@ -203,20 +210,19 @@ export async function saveAdminConfigCloud(config: AdminStoreConfig): Promise<Ad
 /**
  * Save WA Config (saves to WhatsAppConfig table, waConfig_v2, and Settings fallback)
  */
-export async function saveWAConfigCloud(config: WAConfig): Promise<WAConfig> {
-  isSavingSettings = true;
-  lastSavedSettingsAt = Date.now();
-  simpleStorage.saveWAConfig(config);
+export async function saveWAConfigCloud(config: WAConfig, scope: POScope = 'pcb'): Promise<WAConfig> {
+  isSavingByScope[scope] = true;
+  lastSavedAtByScope[scope] = Date.now();
+  simpleStorage.saveWAConfig(config, scope);
   try {
     if (isSheetsActive()) {
-      console.log('Sending WhatsAppConfig payload to Sheets:', config);
-      await saveWAConfigToSheets(config);
-      await saveSettingToSheets('waConfig_v2', config);
-      await saveSettingToSheets('waConfig', config);
+      await saveWAConfigToSheets(config, scope);
+      await saveSettingToSheets('waConfig_v2', config, scope);
+      await saveSettingToSheets('waConfig', config, scope);
     }
   } finally {
-    lastSavedSettingsAt = Date.now();
-    isSavingSettings = false;
+    lastSavedAtByScope[scope] = Date.now();
+    isSavingByScope[scope] = false;
   }
   return config;
 }
@@ -224,33 +230,36 @@ export async function saveWAConfigCloud(config: WAConfig): Promise<WAConfig> {
 /**
  * Expenses
  */
-export async function saveExpenseCloud(expense: OperationalExpense): Promise<void> {
-  const local = simpleStorage.getExpenses();
-  const idx = local.findIndex(e => e.id === expense.id);
+export async function saveExpenseCloud(expense: OperationalExpense, scope: POScope = 'pcb'): Promise<void> {
+  const local = simpleStorage.getExpenses(scope);
+  const idx = local.findIndex((e) => e.id === expense.id);
   if (idx >= 0) local[idx] = expense;
   else local.unshift(expense);
-  simpleStorage.saveExpenses(local);
-  
+  simpleStorage.saveExpenses(local, scope);
+
   if (isSheetsActive()) {
-    upsertExpenseToSheets(expense);
+    upsertExpenseToSheets(expense, scope);
   }
 }
 
-export async function deleteExpenseCloud(id: string): Promise<void> {
-  const local = simpleStorage.getExpenses().filter(e => e.id !== id);
-  simpleStorage.saveExpenses(local);
-  
+export async function deleteExpenseCloud(id: string, scope: POScope = 'pcb'): Promise<void> {
+  const local = simpleStorage.getExpenses(scope).filter((e) => e.id !== id);
+  simpleStorage.saveExpenses(local, scope);
+
   if (isSheetsActive()) {
-    deleteExpenseFromSheets(id);
+    deleteExpenseFromSheets(id, scope);
   }
 }
 
-// Missing exports that App.tsx expects
-export async function updateOrderPaymentStatusCloud(orderId: string, status: 'PENDING' | 'PAID'): Promise<SimplePOOrder[]> {
-  const updated = simpleStorage.updateOrderPaymentStatus(orderId, status);
-  const order = updated.find(o => o.id === orderId);
+export async function updateOrderPaymentStatusCloud(
+  orderId: string,
+  status: 'PENDING' | 'PAID',
+  scope: POScope = 'pcb'
+): Promise<SimplePOOrder[]> {
+  const updated = simpleStorage.updateOrderPaymentStatus(orderId, status, scope);
+  const order = updated.find((o) => o.id === orderId);
   if (order && isSheetsActive()) {
-    upsertOrderToSheets(order);
+    upsertOrderToSheets(order, scope);
   }
   return updated;
 }
@@ -259,28 +268,33 @@ export async function updateOrderShippingCloud(
   orderId: string,
   courier: string,
   trackingNumber: string,
-  shippingStatus: ShippingStatus
+  shippingStatus: ShippingStatus,
+  scope: POScope = 'pcb'
 ): Promise<SimplePOOrder[]> {
-  const updated = simpleStorage.updateOrderShipping(orderId, courier, trackingNumber, shippingStatus);
-  const order = updated.find(o => o.id === orderId);
+  const updated = simpleStorage.updateOrderShipping(orderId, courier, trackingNumber, shippingStatus, scope);
+  const order = updated.find((o) => o.id === orderId);
   if (order && isSheetsActive()) {
-    upsertOrderToSheets(order);
+    upsertOrderToSheets(order, scope);
   }
   return updated;
 }
 
-export async function deductStockCloud(items: { name: string; quantity: number }[]): Promise<AdminStoreConfig> {
-  const updatedConfig = simpleStorage.deductStock(items);
+export async function deductStockCloud(
+  items: { name: string; quantity: number }[],
+  scope: POScope = 'pcb'
+): Promise<AdminStoreConfig> {
+  const updatedConfig = simpleStorage.deductStock(items, scope);
   if (isSheetsActive()) {
-    saveProductsToSheets(updatedConfig.products);
+    saveProductsToSheets(updatedConfig.products, scope);
   }
   return updatedConfig;
 }
 
 export async function resequenceOrdersCloud(
-  sourceOrders?: SimplePOOrder[]
+  sourceOrders?: SimplePOOrder[],
+  scope: POScope = 'pcb'
 ): Promise<{ orders: SimplePOOrder[]; changedCount: number }> {
-  const current = [...(sourceOrders || simpleStorage.getOrders())];
+  const current = [...(sourceOrders || simpleStorage.getOrders(scope))];
   if (current.length === 0) {
     return { orders: [], changedCount: 0 };
   }
@@ -296,22 +310,22 @@ export async function resequenceOrdersCloud(
   });
 
   const now = new Date();
-  const fallbackPrefix = `PO-${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}-`;
+  const baseTag = scope === 'merch' ? 'POM' : 'PO';
+  const fallbackPrefix = `${baseTag}-${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}-`;
 
   let changedCount = 0;
   const newPoById = new Map<string, string>();
 
   chronological.forEach((order, idx) => {
     const seqStr = String(idx + 1).padStart(3, '0');
-    // Preserve existing PO-YYYYMM- prefix if valid, or derive from order.createdAt
     let prefix = fallbackPrefix;
-    const existingMatch = (order.poNumber || '').trim().match(/^(PO-\d{6}-)/i);
+    const existingMatch = (order.poNumber || '').trim().match(/^(POM?-\d{6}-)/i);
     if (existingMatch) {
       prefix = existingMatch[1].toUpperCase();
     } else if (order.createdAt) {
       const d = new Date(order.createdAt);
       if (!isNaN(d.getTime())) {
-        prefix = `PO-${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}-`;
+        prefix = `${baseTag}-${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}-`;
       }
     }
 
@@ -322,65 +336,56 @@ export async function resequenceOrdersCloud(
     newPoById.set(order.id, expectedPoNumber);
   });
 
-  // Map back while keeping newest-first display order (or existing list order)
   const resequencedOrders = [...chronological]
     .reverse()
     .map((order) => ({
       ...order,
+      scope,
       poNumber: newPoById.get(order.id) || order.poNumber,
     }));
 
-  isSavingSettings = true;
-  lastSavedSettingsAt = Date.now();
-  simpleStorage.saveOrders(resequencedOrders);
+  isSavingByScope[scope] = true;
+  lastSavedAtByScope[scope] = Date.now();
+  simpleStorage.saveOrders(resequencedOrders, scope);
   try {
     if (isSheetsActive()) {
-      await saveAllOrdersToSheets(resequencedOrders);
+      await saveAllOrdersToSheets(resequencedOrders, scope);
     }
   } catch (err) {
     console.warn('Failed to sync resequenced orders to Google Sheets:', err);
   } finally {
-    lastSavedSettingsAt = Date.now();
-    isSavingSettings = false;
+    lastSavedAtByScope[scope] = Date.now();
+    isSavingByScope[scope] = false;
   }
 
   return { orders: resequencedOrders, changedCount };
 }
 
-export async function deleteAllOrdersCloud(): Promise<void> {
-  isSavingSettings = true;
-  lastSavedSettingsAt = Date.now();
-  simpleStorage.saveOrders([]);
+export async function deleteAllOrdersCloud(scope: POScope = 'pcb'): Promise<void> {
+  isSavingByScope[scope] = true;
+  lastSavedAtByScope[scope] = Date.now();
+  simpleStorage.saveOrders([], scope);
   try {
     if (isSheetsActive()) {
-      await saveAllOrdersToSheets([]);
+      await saveAllOrdersToSheets([], scope);
     }
   } finally {
-    lastSavedSettingsAt = Date.now();
-    isSavingSettings = false;
+    lastSavedAtByScope[scope] = Date.now();
+    isSavingByScope[scope] = false;
   }
 }
 
-// Dummy/Compatibility exports
-export function subscribeToAdminConfig(onData: (cfg: AdminStoreConfig) => void) {
-  return () => {};
-}
-export function subscribeToWAConfig(onData: (cfg: WAConfig) => void) {
-  return () => {};
-}
-export function subscribeToSupabaseProductsRealtime(onData: (p: ProductSetting[]) => void) {
-  return () => {};
-}
-export function subscribeToSupabaseExpensesRealtime(onData: (e: OperationalExpense[]) => void) {
-  return () => {};
-}
-export function subscribeToExpenses(onData: (e: OperationalExpense[]) => void) {
+export function subscribeToExpenses(
+  onData: (e: OperationalExpense[]) => void,
+  scope: POScope = 'pcb'
+) {
   return subscribeToSheetsRealtime((data) => {
-    if (data.expenses) {
-      simpleStorage.saveExpenses(data.expenses);
+    if (data.scopeUnsupported) return;
+    if (Array.isArray(data.expenses)) {
+      simpleStorage.saveExpenses(data.expenses, scope);
       onData(data.expenses);
     }
-  });
+  }, scope);
 }
 
 // Backup compatibility
@@ -388,14 +393,16 @@ export function exportDatabaseBackup(
   orders: SimplePOOrder[],
   waConfig: WAConfig,
   adminConfig: AdminStoreConfig,
-  expenses: OperationalExpense[]
+  expenses: OperationalExpense[],
+  scope: POScope = 'pcb'
 ) {
   return {
     version: '1.0',
-    appName: 'PO-WaveID',
+    appName: scope === 'merch' ? 'PO-WaveID-Merchandise' : 'PO-WaveID',
+    scope,
     exportedAt: new Date().toISOString(),
     totalOrders: orders.length,
-    data: { orders, waConfig, adminConfig, expenses }
+    data: { orders, waConfig, adminConfig, expenses },
   };
 }
 
@@ -404,53 +411,54 @@ export function downloadDatabaseBackupFile(backup: any) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `Backup_Database_PO_WaveID_${new Date().toISOString().replace(/:/g, '-')}.json`;
+  const tag = backup?.scope === 'merch' ? 'Merchandise' : 'PO_WaveID';
+  a.download = `Backup_Database_${tag}_${new Date().toISOString().replace(/:/g, '-')}.json`;
   a.click();
 }
 
-export async function importDatabaseBackupCloud(data: any, mode: 'merge' | 'replace') {
-  // In pure sheets mode, we usually replace or merge local then sync up
-  let finalOrders = simpleStorage.getOrders();
+export async function importDatabaseBackupCloud(
+  data: any,
+  mode: 'merge' | 'replace',
+  scope: POScope = 'pcb'
+) {
+  let finalOrders = simpleStorage.getOrders(scope);
   if (mode === 'replace') {
     if (data.data?.orders) finalOrders = data.data.orders;
     else if (data.orders) finalOrders = data.orders;
   } else {
-    // merge
     const incoming = data.data?.orders || data.orders || [];
     finalOrders = [...finalOrders, ...incoming];
   }
-  
-  simpleStorage.saveOrders(finalOrders);
-  
+
+  simpleStorage.saveOrders(finalOrders, scope);
+
   const adminConfig = data.data?.adminConfig || data.adminConfig;
-  if (adminConfig) simpleStorage.saveAdminConfig(adminConfig);
-  
+  if (adminConfig) simpleStorage.saveAdminConfig(adminConfig, scope);
+
   const waConfig = data.data?.waConfig || data.waConfig;
-  if (waConfig) simpleStorage.saveWAConfig(waConfig);
-  
+  if (waConfig) simpleStorage.saveWAConfig(waConfig, scope);
+
   const expenses = data.data?.expenses || data.expenses || [];
-  if (mode === 'replace') simpleStorage.saveExpenses(expenses);
-  else simpleStorage.saveExpenses([...simpleStorage.getExpenses(), ...expenses]);
-  
+  if (mode === 'replace') simpleStorage.saveExpenses(expenses, scope);
+  else simpleStorage.saveExpenses([...simpleStorage.getExpenses(scope), ...expenses], scope);
+
   if (isSheetsActive()) {
-    // Sync all to sheets (bulk)
-    saveSettingToSheets('adminConfig', simpleStorage.getAdminConfig());
-    saveSettingToSheets('waConfig', simpleStorage.getWAConfig());
-    saveProductsToSheets(simpleStorage.getAdminConfig().products);
-    saveAllOrdersToSheets(finalOrders);
-    saveAllExpensesToSheets(simpleStorage.getExpenses());
+    await saveAdminConfigCloud(simpleStorage.getAdminConfig(scope), scope);
+    await saveWAConfigCloud(simpleStorage.getWAConfig(scope), scope);
+    await saveAllOrdersToSheets(finalOrders, scope);
+    await saveAllExpensesToSheets(simpleStorage.getExpenses(scope), scope);
   }
-  
+
   return {
     orderCount: finalOrders.length,
     expenseCount: expenses.length,
     hasAdminConfig: !!adminConfig,
     hasWAConfig: !!waConfig,
     finalOrders,
-    finalExpenses: simpleStorage.getExpenses()
+    finalExpenses: simpleStorage.getExpenses(scope),
   };
 }
 
-export function updateExpenseCloud(expense: OperationalExpense) {
-  return saveExpenseCloud(expense);
+export function updateExpenseCloud(expense: OperationalExpense, scope: POScope = 'pcb') {
+  return saveExpenseCloud(expense, scope);
 }

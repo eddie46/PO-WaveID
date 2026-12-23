@@ -14,14 +14,20 @@ import {
   QrCode,
   Sliders,
   Copy,
-  Check
+  Check,
+  ZoomIn,
+  X,
+  Box,
+  Maximize2
 } from 'lucide-react';
 import { formatSimpleOrderForWA } from '../utils/waHelper';
 import { checkDuplicateOrder, normalizePhone, normalizeName, normalizeAddress } from '../utils/antiDuplicate';
-import logoSvg from '../../public/assets/aistudio/icon_3eb33ab9.svg';
-import { SimplePOOrder, SimplePOItem, WAConfig, AdminStoreConfig, ProductSetting } from '../types/po';
+import kaosWaveDesignImg from '../../public/assets/aistudio/1797393787163_e28737d1.jpg';
+import { ACRYLIC_3D_PREVIEW_URL } from '../services/storage';
+import { SimplePOOrder, SimplePOItem, WAConfig, AdminStoreConfig, ProductSetting, POScope } from '../types/po';
 
 interface SimplePOFormProps {
+  scope?: POScope;
   nextPoNumber: string;
   waConfig: WAConfig;
   adminConfig: AdminStoreConfig;
@@ -31,7 +37,15 @@ interface SimplePOFormProps {
   onSubmitOrder: (order: SimplePOOrder) => void;
 }
 
+interface ProductSelectionState {
+  selected: boolean;
+  quantity: number;
+  activeSize?: string;
+  sizeQuantities?: Record<string, number>;
+}
+
 export const SimplePOForm: React.FC<SimplePOFormProps> = ({
+  scope = 'pcb',
   nextPoNumber,
   waConfig,
   adminConfig,
@@ -40,28 +54,61 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
   onOpenAdminSettings,
   onSubmitOrder,
 }) => {
-  // Map product ID -> { selected: boolean, quantity: number }
-  const [selections, setSelections] = useState<Record<string, { selected: boolean; quantity: number }>>({});
+  const isMerch = scope === 'merch';
+
+  // Map product ID -> { selected, quantity, activeSize, sizeQuantities }
+  const [selections, setSelections] = useState<Record<string, ProductSelectionState>>({});
+
+  // Reset selections whenever switching between PO PCB and PO Merchandise
+  useEffect(() => {
+    setSelections({});
+    setValidationError(null);
+  }, [scope]);
 
   // Sync selection state dynamically whenever adminConfig.products updates
   useEffect(() => {
     setSelections((prev) => {
-      const next = { ...prev };
+      const next: Record<string, ProductSelectionState> = { ...prev };
       adminConfig.products.forEach((prod) => {
         const isAvailable = prod.isActive && prod.stock > 0;
         const maxQty = isAvailable ? Math.max(1, Math.min(prod.maxPerOrder, prod.stock)) : 0;
+        const sizes = Array.isArray(prod.sizes) ? prod.sizes.filter(Boolean) : [];
+        const hasSizes = sizes.length > 0;
 
         if (!(prod.id in next)) {
-          // Default: 0 quantity when opening web
           next[prod.id] = {
             selected: false,
             quantity: 0,
+            activeSize: hasSizes ? sizes[0] : undefined,
+            sizeQuantities: hasSizes ? {} : undefined,
           };
         } else {
-          // Adjust existing selections for changed stock/maxPerOrder limits
           const cur = next[prod.id];
-          const newQty = Math.min(Math.max(0, cur.quantity), maxQty);
-          next[prod.id] = { selected: isAvailable && newQty > 0, quantity: newQty };
+          if (hasSizes) {
+            const cleanedSizes: Record<string, number> = {};
+            let running = 0;
+            sizes.forEach((sz) => {
+              const raw = Math.max(0, cur.sizeQuantities?.[sz] || 0);
+              const allowed = Math.max(0, Math.min(raw, maxQty - running));
+              if (allowed > 0) {
+                cleanedSizes[sz] = allowed;
+                running += allowed;
+              }
+            });
+            const validActive = cur.activeSize && sizes.includes(cur.activeSize) ? cur.activeSize : sizes[0];
+            next[prod.id] = {
+              selected: isAvailable && running > 0,
+              quantity: running,
+              activeSize: validActive,
+              sizeQuantities: cleanedSizes,
+            };
+          } else {
+            const newQty = Math.min(Math.max(0, cur.quantity), maxQty);
+            next[prod.id] = {
+              selected: isAvailable && newQty > 0,
+              quantity: newQty,
+            };
+          }
         }
       });
       return next;
@@ -76,18 +123,97 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
   const [notes, setNotes] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
   const [copiedNextPo, setCopiedNextPo] = useState(false);
+  const [previewModalProduct, setPreviewModalProduct] = useState<{ name: string; imageUrl: string } | null>(null);
+  const [preview3DModalProduct, setPreview3DModalProduct] = useState<{ name: string; url: string } | null>(null);
+
+  const getProductPreviewImage = (prod: ProductSetting): string | undefined => {
+    if (prod.imageUrl) return prod.imageUrl;
+    if (isMerch && (prod.id === 'kaos_waveid' || (prod.name || '').toLowerCase().includes('kaos'))) {
+      return kaosWaveDesignImg;
+    }
+    return undefined;
+  };
+
+  const getProductPreview3DUrl = (prod: ProductSetting): string | undefined => {
+    if (prod.preview3dUrl) return prod.preview3dUrl;
+    const lowerName = (prod.name || '').toLowerCase();
+    if (
+      isMerch &&
+      (prod.id === 'acrylic_box_wave' || lowerName.includes('acrylic') || lowerName.includes('akrilik'))
+    ) {
+      return ACRYLIC_3D_PREVIEW_URL;
+    }
+    return undefined;
+  };
 
   // DETEKSI DUPLIKASI BERDASARKAN NAMA, NOMOR HP, DAN ALAMAT
   const duplicateCheck = useMemo(() => {
     return checkDuplicateOrder('', customerPhone, '', existingOrders);
   }, [customerPhone, existingOrders]);
 
-  // Change quantity for a product
-  const handleQtyChange = (prod: ProductSetting, newVal: number) => {
+  // Select active size pill for a product with size variants
+  const handleSelectSize = (prod: ProductSetting, size: string) => {
+    const isAvailable = prod.isActive && prod.stock > 0;
+    if (!isAvailable) return;
+    setValidationError(null);
+    setSelections((prev) => {
+      const cur = prev[prod.id] || { selected: false, quantity: 0, sizeQuantities: {} };
+      return {
+        ...prev,
+        [prod.id]: {
+          ...cur,
+          activeSize: size,
+        },
+      };
+    });
+  };
+
+  // Change quantity for a product (handles both simple products and size-variant products)
+  const handleQtyChange = (prod: ProductSetting, newVal: number, targetSize?: string) => {
     const isAvailable = prod.isActive && prod.stock > 0;
     if (!isAvailable) return;
     const maxQty = Math.max(1, Math.min(prod.maxPerOrder, prod.stock));
     setValidationError(null);
+
+    const sizes = Array.isArray(prod.sizes) ? prod.sizes.filter(Boolean) : [];
+    if (sizes.length > 0) {
+      setSelections((prev) => {
+        const cur = prev[prod.id] || {
+          selected: false,
+          quantity: 0,
+          activeSize: sizes[0],
+          sizeQuantities: {},
+        };
+        const chosenSize = targetSize || (cur.activeSize && sizes.includes(cur.activeSize) ? cur.activeSize : sizes[0]);
+        const currentMap: Record<string, number> = { ...(cur.sizeQuantities || {}) };
+        const otherTotal = Object.entries(currentMap).reduce(
+          (sum, [sz, q]) => (sz === chosenSize ? sum : sum + (q || 0)),
+          0
+        );
+        const maxForThisSize = Math.max(0, maxQty - otherTotal);
+        let desired = Math.max(0, newVal);
+        if (desired > maxForThisSize) {
+          setValidationError(`Maksimal pemesanan ${prod.name} adalah ${maxQty} unit total semua ukuran (sesuai batas/stok).`);
+          desired = maxForThisSize;
+        }
+        if (desired > 0) {
+          currentMap[chosenSize] = desired;
+        } else {
+          delete currentMap[chosenSize];
+        }
+        const totalQty = otherTotal + desired;
+        return {
+          ...prev,
+          [prod.id]: {
+            selected: totalQty > 0,
+            quantity: totalQty,
+            activeSize: chosenSize,
+            sizeQuantities: currentMap,
+          },
+        };
+      });
+      return;
+    }
 
     if (newVal > maxQty) {
       setValidationError(`Maksimal pemesanan ${prod.name} adalah ${maxQty} unit (sesuai batas/stok).`);
@@ -110,7 +236,25 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
     adminConfig.products.forEach((prod) => {
       const isAvailable = prod.isActive && prod.stock > 0;
       const sel = selections[prod.id];
-      if (isAvailable && sel && sel.quantity > 0) {
+      if (!isAvailable || !sel || sel.quantity <= 0) return;
+
+      const sizes = Array.isArray(prod.sizes) ? prod.sizes.filter(Boolean) : [];
+      if (sizes.length > 0 && sel.sizeQuantities) {
+        sizes.forEach((sz) => {
+          const sq = sel.sizeQuantities?.[sz] || 0;
+          if (sq > 0) {
+            list.push({
+              id: `item-${prod.id}-${sz}`,
+              name: `${prod.name} (Ukuran: ${sz})`,
+              size: sz,
+              quantity: sq,
+              unitPrice: prod.price,
+              subtotal: sq * prod.price,
+              notes: prod.description,
+            });
+          }
+        });
+      } else {
         list.push({
           id: `item-${prod.id}`,
           name: prod.name,
@@ -189,11 +333,13 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
       confirmed: true,
       notes: notes.trim(),
       sentToWA: true,
+      scope,
     };
 
     onSubmitOrder(newOrder);
 
     // Reset input fields setelah pesanan tersimpan
+    setSelections({});
     setCustomerName('');
     setCustomerPhone('');
     setCustomerAddress('');
@@ -202,29 +348,24 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
   };
 
   return (
-    <div className="max-w-2xl mx-auto py-2 sm:py-4 px-1 sm:px-0">
-      {/* Brand Header: Responsif Otomatis untuk Android (HP) & PC (Desktop) */}
-      <div className="flex flex-col items-center justify-center mb-4 sm:mb-6 gap-2 bg-transparent text-center">
-        <img 
-          src={logoSvg} 
-          alt="WaveID Logo" 
-          className="h-24 xs:h-32 sm:h-48 md:h-60 lg:h-64 w-auto max-w-full object-contain drop-shadow-sm transition-all duration-300"
-        />
-        <h2 className="text-2xl sm:text-3xl md:text-4xl font-extrabold bg-clip-text text-transparent bg-gradient-to-r from-blue-600 via-purple-600 to-pink-600 tracking-wide text-center">
-          WaveID Official
-        </h2>
-      </div>
-
+    <div className="max-w-2xl mx-auto pb-4 px-1 sm:px-0">
       {/* Main Order Card */}
-      <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700/80 shadow-md overflow-hidden">
+      <div
+        className={`bg-white dark:bg-slate-800 rounded-2xl border shadow-md overflow-hidden ${
+          isMerch
+            ? 'border-fuchsia-200 dark:border-fuchsia-800/70'
+            : 'border-slate-200 dark:border-slate-700/80'
+        }`}
+      >
+        <div className={`h-1.5 w-full ${isMerch ? 'bg-gradient-to-r from-fuchsia-500 via-pink-500 to-purple-500' : 'bg-gradient-to-r from-indigo-500 via-blue-500 to-cyan-500'}`} />
         {/* Form Title & PO Number */}
         <div className="px-4 sm:px-6 py-4 sm:py-5 border-b border-slate-200 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between gap-2">
           <div>
-            <div className="text-[10px] sm:text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 font-mono uppercase tracking-wider">
-              Purchase Order
+            <div className={`text-[10px] sm:text-[11px] font-semibold font-mono uppercase tracking-wider ${isMerch ? 'text-fuchsia-600 dark:text-fuchsia-400' : 'text-indigo-600 dark:text-indigo-400'}`}>
+              {isMerch ? 'Purchase Order • Merchandise' : 'Purchase Order'}
             </div>
             <h1 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white mt-0.5 leading-tight">
-              Formulir Pemesanan
+              {isMerch ? 'Formulir Pemesanan Merchandise' : 'Formulir Pemesanan'}
             </h1>
           </div>
 
@@ -264,12 +405,12 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
           <div className="space-y-3">
             <div className="flex flex-col xs:flex-row xs:items-center justify-between gap-1.5">
               <label className="font-bold text-sm text-slate-900 dark:text-white flex items-center gap-2">
-                <Package className="w-4 h-4 text-indigo-600" />
-                <span>1. Pilihan Barang *</span>
+                <Package className={`w-4 h-4 ${isMerch ? 'text-fuchsia-600' : 'text-indigo-600'}`} />
+                <span>{isMerch ? '1. Pilihan Merchandise *' : '1. Pilihan Barang *'}</span>
               </label>
 
               <span className="text-[10px] sm:text-[11px] text-slate-500 font-medium bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 self-start xs:self-auto">
-                Katalog Produk ({adminConfig.products.filter((p) => p.isActive && p.stock > 0).length} Tersedia)
+                Katalog {isMerch ? 'Merchandise' : 'Produk'} ({adminConfig.products.filter((p) => p.isActive && p.stock > 0).length} Tersedia)
               </span>
             </div>
 
@@ -282,11 +423,25 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
                 adminConfig.products.map((prod, idx) => {
                   const isAvailable = prod.isActive && prod.stock > 0;
                   const maxQty = isAvailable ? Math.max(1, Math.min(prod.maxPerOrder, prod.stock)) : 0;
-                  const sel = selections[prod.id] || { selected: false, quantity: 0 };
+                  const sizes = Array.isArray(prod.sizes) ? prod.sizes.filter(Boolean) : [];
+                  const hasSizes = sizes.length > 0;
+                  const sel = selections[prod.id] || {
+                    selected: false,
+                    quantity: 0,
+                    activeSize: hasSizes ? sizes[0] : undefined,
+                    sizeQuantities: hasSizes ? {} : undefined,
+                  };
                   const qty = isAvailable ? (sel.quantity || 0) : 0;
+                  const activeSize = hasSizes
+                    ? (sel.activeSize && sizes.includes(sel.activeSize) ? sel.activeSize : sizes[0])
+                    : undefined;
+                  const activeSizeQty = hasSizes && activeSize ? (sel.sizeQuantities?.[activeSize] || 0) : qty;
                   const isSelected = qty > 0;
                   const price = prod.price;
                   const subtotal = qty * price;
+                  const selectedSizeEntries = hasSizes
+                    ? sizes.filter((sz) => (sel.sizeQuantities?.[sz] || 0) > 0)
+                    : [];
 
                   const themeColors = [
                     { borderSelected: 'border-indigo-400 dark:border-indigo-500/80', bgSelected: 'bg-indigo-50/70 dark:bg-indigo-950/40', badgeBg: 'bg-indigo-600', subtotalColor: 'text-indigo-700 dark:text-indigo-300' },
@@ -336,27 +491,142 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
                         </div>
                       </div>
 
+                      {/* Preview Gambar Desain Produk (klik untuk perbesar) */}
+                      {(() => {
+                        const previewImg = getProductPreviewImage(prod);
+                        if (!previewImg) return null;
+                        return (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setPreviewModalProduct({ name: prod.name, imageUrl: previewImg });
+                            }}
+                            className="relative w-full rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-[#111318] group cursor-pointer focus:outline-none focus:ring-2 focus:ring-fuchsia-500"
+                            title="Klik untuk memperbesar gambar desain"
+                          >
+                            <img
+                              src={previewImg}
+                              alt={`Desain ${prod.name}`}
+                              className="w-full max-h-72 sm:max-h-80 object-contain mx-auto transition-transform duration-300 group-hover:scale-[1.02]"
+                            />
+                            <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900/80 text-white text-[10px] font-bold backdrop-blur-xs border border-white/15 shadow-sm">
+                              <ZoomIn className="w-3 h-3 text-fuchsia-400" />
+                              <span>Lihat Desain Penuh</span>
+                            </span>
+                          </button>
+                        );
+                      })()}
+
+                      {/* Preview 3D Interaktif Produk (misal Acrylic Box Wave) */}
+                      {(() => {
+                        const preview3d = getProductPreview3DUrl(prod);
+                        if (!preview3d) return null;
+                        const embedSrc = `${preview3d}${preview3d.includes('?') ? '&' : '?'}embed=1`;
+                        return (
+                          <div className="relative w-full rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-[#0f172a]">
+                            <div className="absolute top-2 left-2 z-10 pointer-events-none inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/85 text-sky-300 text-[10px] font-bold backdrop-blur-xs border border-sky-500/30 shadow-sm">
+                              <Box className="w-3 h-3 text-sky-400" />
+                              <span>Preview 3D Interaktif • Putar 360°</span>
+                            </div>
+                            <iframe
+                              src={embedSrc}
+                              title={`Preview 3D ${prod.name}`}
+                              className="w-full h-64 sm:h-72 border-0 block"
+                              loading="lazy"
+                            />
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setPreview3DModalProduct({ name: prod.name, url: preview3d });
+                              }}
+                              className="absolute bottom-2 right-2 z-10 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-extrabold shadow-md border border-sky-400/40 cursor-pointer transition-colors"
+                              title="Buka Preview 3D Penuh dengan kontrol bongkar rangka & warna"
+                            >
+                              <Maximize2 className="w-3 h-3" />
+                              <span>Buka 3D Penuh &amp; Kontrol</span>
+                            </button>
+                          </div>
+                        );
+                      })()}
+
+                      {/* Varian Ukuran (jika produk memiliki pilihan ukuran, misal Kaos S-XXL) */}
+                      {hasSizes && (
+                        <div className="space-y-1.5 pt-2 border-t border-slate-200/60 dark:border-slate-700/70">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                              Pilih Ukuran:
+                            </span>
+                            {selectedSizeEntries.length > 0 && (
+                              <span className="text-[10px] font-mono font-bold text-fuchsia-700 dark:text-fuchsia-300">
+                                Dipilih: {selectedSizeEntries.map((sz) => `${sz} ×${sel.sizeQuantities?.[sz]}`).join(', ')}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {sizes.map((sz) => {
+                              const szQty = sel.sizeQuantities?.[sz] || 0;
+                              const isCurrent = activeSize === sz;
+                              return (
+                                <button
+                                  key={sz}
+                                  type="button"
+                                  disabled={!isAvailable}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleSelectSize(prod, sz);
+                                  }}
+                                  className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold transition-all cursor-pointer border inline-flex items-center gap-1 disabled:cursor-not-allowed ${
+                                    isCurrent
+                                      ? 'bg-fuchsia-600 text-white border-fuchsia-600 shadow-xs ring-2 ring-fuchsia-400/40'
+                                      : szQty > 0
+                                      ? 'bg-fuchsia-50 dark:bg-fuchsia-950/60 text-fuchsia-700 dark:text-fuchsia-300 border-fuchsia-300 dark:border-fuchsia-700'
+                                      : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-fuchsia-400'
+                                  }`}
+                                >
+                                  <span>{sz}</span>
+                                  {szQty > 0 && (
+                                    <span className={`text-[9px] px-1 rounded ${isCurrent ? 'bg-white/20 text-white' : 'bg-fuchsia-600 text-white'}`}>
+                                      ×{szQty}
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
                       {/* Stepper Jumlah & Subtotal */}
                       <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-slate-200/60 dark:border-slate-700/80">
                         <div className="flex items-center gap-2">
-                          <span className="text-slate-500 dark:text-slate-400 font-semibold text-[11px]">Jumlah:</span>
+                          <span className="text-slate-500 dark:text-slate-400 font-semibold text-[11px]">
+                            {hasSizes && activeSize ? `Jumlah (${activeSize}):` : 'Jumlah:'}
+                          </span>
                           <div className="flex items-center bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg overflow-hidden shadow-2xs">
                             <button
                               type="button"
-                              disabled={!isAvailable || qty <= 0}
-                              onClick={(e) => { e.stopPropagation(); handleQtyChange(prod, qty - 1); }}
+                              disabled={!isAvailable || activeSizeQty <= 0}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleQtyChange(prod, activeSizeQty - 1, activeSize);
+                              }}
                               className="p-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 text-slate-700 dark:text-slate-200 cursor-pointer disabled:cursor-not-allowed"
                               title="Kurangi Jumlah"
                             >
                               <Minus className="w-3.5 h-3.5" />
                             </button>
-                            <span className={`w-8 text-center font-mono font-bold text-xs ${qty > 0 ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-400 dark:text-slate-500'}`}>
-                              {qty}
+                            <span className={`w-8 text-center font-mono font-bold text-xs ${activeSizeQty > 0 ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-400 dark:text-slate-500'}`}>
+                              {activeSizeQty}
                             </span>
                             <button
                               type="button"
                               disabled={!isAvailable || qty >= maxQty}
-                              onClick={(e) => { e.stopPropagation(); handleQtyChange(prod, qty + 1); }}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleQtyChange(prod, activeSizeQty + 1, activeSize);
+                              }}
                               className="p-1.5 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-30 text-slate-700 dark:text-slate-200 cursor-pointer disabled:cursor-not-allowed"
                               title="Tambah Jumlah"
                             >
@@ -562,6 +832,74 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
           </div>
         </form>
       </div>
+
+      {/* Lightbox Modal Preview Desain Penuh */}
+      {previewModalProduct && (
+        <div
+          onClick={() => setPreviewModalProduct(null)}
+          className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 animate-in fade-in duration-150"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-w-3xl w-full bg-slate-900 rounded-2xl border border-slate-700 shadow-2xl overflow-hidden"
+          >
+            <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-2">
+              <span className="font-bold text-xs sm:text-sm text-white truncate">
+                Desain {previewModalProduct.name}
+              </span>
+              <button
+                type="button"
+                onClick={() => setPreviewModalProduct(null)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer transition-colors"
+                title="Tutup"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-2 sm:p-4 bg-[#101217] flex items-center justify-center max-h-[82vh] overflow-auto">
+              <img
+                src={previewModalProduct.imageUrl}
+                alt={`Desain ${previewModalProduct.name}`}
+                className="max-h-[76vh] w-auto max-w-full object-contain rounded-lg"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Fullscreen Interactive 3D Preview Modal */}
+      {preview3DModalProduct && (
+        <div
+          onClick={() => setPreview3DModalProduct(null)}
+          className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-xs flex items-center justify-center p-2 sm:p-5 animate-in fade-in duration-150"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative max-w-5xl w-full h-[88vh] bg-[#0b1120] rounded-2xl border border-slate-700 shadow-2xl overflow-hidden flex flex-col"
+          >
+            <div className="px-4 py-3 border-b border-slate-800 bg-slate-900 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <Box className="w-4 h-4 text-sky-400 shrink-0" />
+                <span className="font-bold text-xs sm:text-sm text-white truncate">
+                  Preview 3D Interaktif — {preview3DModalProduct.name}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreview3DModalProduct(null)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer transition-colors shrink-0"
+                title="Tutup"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <iframe
+              src={preview3DModalProduct.url}
+              title={`Preview 3D Penuh ${preview3DModalProduct.name}`}
+              className="w-full flex-1 border-0 block"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

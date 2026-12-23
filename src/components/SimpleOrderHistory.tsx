@@ -20,10 +20,11 @@ import {
   AlertCircle,
   Eye,
 } from 'lucide-react';
-import { SimplePOOrder, WAConfig, ShippingStatus } from '../types/po';
+import { SimplePOOrder, WAConfig, ShippingStatus, POScope } from '../types/po';
 import { formatSimpleOrderForWA, openWhatsAppWithOrder } from '../utils/waHelper';
 
 interface SimpleOrderHistoryProps {
+  scope?: POScope;
   orders: SimplePOOrder[];
   config: WAConfig;
   danaPhone?: string;
@@ -45,6 +46,7 @@ interface SimpleOrderHistoryProps {
 }
 
 export const SimpleOrderHistory: React.FC<SimpleOrderHistoryProps> = ({
+  scope = 'pcb',
   orders,
   config,
   danaPhone,
@@ -109,7 +111,7 @@ export const SimpleOrderHistory: React.FC<SimpleOrderHistoryProps> = ({
 
   // Dual-Column Verification Rules: requires BOTH No. PO AND Nomor HP to unlock and display order status
   const rawPOSearch = searchPO.trim().toUpperCase();
-  const cleanPOSearch = rawPOSearch.replace(/^PO-?/, '');
+  const cleanPOSearch = rawPOSearch.replace(/^POM?-?/i, '');
   const cleanPhoneSearch = searchPhone.trim().replace(/\D/g, '');
   const trimmedNameSearch = searchName.trim().toLowerCase();
 
@@ -132,10 +134,14 @@ export const SimpleOrderHistory: React.FC<SimpleOrderHistoryProps> = ({
     // Match PO
     let matchPO = true;
     if (isPOFilled) {
-      if (rawPOSearch.startsWith('PO-')) {
+      if (rawPOSearch.startsWith('PO-') || rawPOSearch.startsWith('POM-')) {
         matchPO = poNum === rawPOSearch || poNum.endsWith(cleanPOSearch);
       } else {
-        matchPO = poNum === `PO-${rawPOSearch}` || poNum.endsWith(`-${cleanPOSearch}`) || poNum === cleanPOSearch;
+        matchPO =
+          poNum === `PO-${rawPOSearch}` ||
+          poNum === `POM-${rawPOSearch}` ||
+          poNum.endsWith(`-${cleanPOSearch}`) ||
+          poNum === cleanPOSearch;
       }
     }
 
@@ -167,7 +173,9 @@ export const SimpleOrderHistory: React.FC<SimpleOrderHistoryProps> = ({
             </div>
             <div>
               <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                Cek Status Pemesanan PO ({orders.length})
+                {scope === 'merch'
+                  ? `Cek Status Pemesanan PO Merchandise (${orders.length})`
+                  : `Cek Status Pemesanan PO (${orders.length})`}
               </h2>
               <p className="text-xs text-slate-500">
                 Masukkan No PO, Nama, atau Nomor HP Anda untuk memeriksa status pembayaran, resi pengiriman &amp; konfirmasi penerimaan barang.
@@ -193,7 +201,7 @@ export const SimpleOrderHistory: React.FC<SimpleOrderHistoryProps> = ({
                 type="text"
                 value={searchPO}
                 onChange={(e) => setSearchPO(e.target.value)}
-                placeholder="Contoh: PO-202611-001 atau 001"
+                placeholder={scope === 'merch' ? 'Contoh: POM-202612-001 atau 001' : 'Contoh: PO-202611-001 atau 001'}
                 className="w-full pl-8 pr-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none font-mono text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500"
               />
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />

@@ -54,6 +54,8 @@ import {
   ChevronDown,
   ChevronUp,
   EyeOff,
+  Cpu,
+  ShoppingBag,
 } from 'lucide-react';
 import { openPaidWhatsAppInvite } from '../utils/waHelper';
 import { compressImage } from '../utils/imageHelper';
@@ -68,8 +70,14 @@ import {
   DatabaseBackup,
   OperationalExpense,
   ExpenseCategory,
+  POScope,
 } from '../types/po';
-import { getGoogleSheetsUrl, saveGoogleSheetsUrl, fetchAllDataFromSheets } from '../services/googleSheetsSync';
+import {
+  getGoogleSheetsUrl,
+  saveGoogleSheetsUrl,
+  fetchAllDataFromSheets,
+  getMerchScopeSupportStatus,
+} from '../services/googleSheetsSync';
 import {
   exportToExcel,
   exportToPDF,
@@ -78,7 +86,11 @@ import {
   exportCombinedReportToExcel,
   exportCombinedReportToPDF,
 } from '../utils/exportUtils';
-import { DEFAULT_ADMIN_CONFIG, DEFAULT_EXPENSE_CATEGORIES, simpleStorage } from '../services/storage';
+import {
+  getDefaultAdminConfig,
+  getDefaultExpenseCategories,
+  simpleStorage,
+} from '../services/storage';
 import {
   exportDatabaseBackup,
   downloadDatabaseBackupFile,
@@ -93,6 +105,9 @@ import {
 } from '../services/googleCloudSync';
 
 interface AdminPanelViewProps {
+  scope?: POScope;
+  onAdminScopeChange?: (scope: POScope) => void;
+  isMerchSheetUnsupported?: boolean;
   config: AdminStoreConfig;
   waConfig: WAConfig;
   orders: SimplePOOrder[];
@@ -156,6 +171,9 @@ const getCategoryBadgeClass = (category: string) => {
 };
 
 export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
+  scope = 'pcb',
+  onAdminScopeChange,
+  isMerchSheetUnsupported = false,
   config,
   waConfig,
   orders,
@@ -171,14 +189,17 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   onOrdersImported,
   isSynced,
 }) => {
+  const isMerch = scope === 'merch';
   const [formData, setFormData] = useState<AdminStoreConfig>(config);
   const [formWA, setFormWA] = useState<WAConfig>(waConfig);
+  const [sizeInputDrafts, setSizeInputDrafts] = useState<Record<string, string>>({});
   const [isDirtySettings, setIsDirtySettings] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [previewQrUrl, setPreviewQrUrl] = useState<string>('');
   const [adminTab, setAdminTab] = useState<'payment' | 'shipping' | 'products' | 'expenses' | 'database' | 'sheets'>('payment');
+  const [showReportsMenu, setShowReportsMenu] = useState(false);
   const [showProductSalesRecap, setShowProductSalesRecap] = useState<boolean>(() => {
-    return localStorage.getItem('hide_product_sales_recap') !== 'true';
+    return localStorage.getItem('hide_product_sales_recap') === 'false';
   });
 
   const toggleProductSalesRecap = () => {
@@ -189,25 +210,27 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     });
   };
 
-  // Operational Expenses & Dynamic Categories States
-  const [expenses, setExpenses] = useState<OperationalExpense[]>(() => simpleStorage.getExpenses());
+  // Operational Expenses & Dynamic Categories States (per scope)
+  const [expenses, setExpenses] = useState<OperationalExpense[]>(() => simpleStorage.getExpenses(scope));
   const [customCategories, setCustomCategories] = useState<string[]>(() =>
-    simpleStorage.getCustomExpenseCategories()
+    simpleStorage.getCustomExpenseCategories(scope)
   );
   const [isAddCategoryModalOpen, setIsAddCategoryModalOpen] = useState(false);
   const [newCategoryInput, setNewCategoryInput] = useState('');
   const [isCreatingNewCategoryInForm, setIsCreatingNewCategoryInForm] = useState(false);
   const [customCategoryInputInForm, setCustomCategoryInputInForm] = useState('');
 
+  const defaultCategoriesForScope = useMemo(() => getDefaultExpenseCategories(scope), [scope]);
+
   // All available categories = default categories + custom categories + existing expense categories
   const allCategories = useMemo(() => {
-    const set = new Set<string>(DEFAULT_EXPENSE_CATEGORIES);
+    const set = new Set<string>(defaultCategoriesForScope);
     customCategories.forEach((c) => set.add(c));
     expenses.forEach((e) => {
       if (e.category) set.add(e.category);
     });
     return Array.from(set);
-  }, [customCategories, expenses]);
+  }, [defaultCategoriesForScope, customCategories, expenses]);
 
   const [expenseSearch, setExpenseSearch] = useState('');
   const [expenseCategoryFilter, setExpenseCategoryFilter] = useState<'ALL' | string>('ALL');
@@ -227,7 +250,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     notes: string;
   }>({
     title: '',
-    category: 'Cetak PCB',
+    category: defaultCategoriesForScope[0] || 'Cetak PCB',
     amount: '',
     date: new Date().toISOString().slice(0, 10),
     paymentMethod: 'Tunai (Cash)',
@@ -237,9 +260,8 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
   // Search & Filter states for Payment Verification (Tandai Lunas)
   const [searchPO, setSearchPO] = useState('');
-  const [searchName, setSearchName] = useState('');
-  const [searchPhone, setSearchPhone] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'PENDING' | 'PAID' | 'DUPLICATE_NAME_ADDRESS' | 'SEARCH_ONLY'>('SEARCH_ONLY');
+  const [showVerifyToolsMenu, setShowVerifyToolsMenu] = useState(false);
   const [payPage, setPayPage] = useState(1);
   const [payPageSize, setPayPageSize] = useState(10);
 
@@ -374,7 +396,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       if (onUpdateOrder) {
         await onUpdateOrder(updatedOrder);
       } else {
-        await saveOrderCloud(updatedOrder);
+        await saveOrderCloud(updatedOrder, scope);
       }
 
       setEditingOrder(null);
@@ -433,15 +455,17 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     setIsVerifyingSync(true);
     setSheetsSyncResult(null);
     try {
-      const raw = await fetchAllDataFromSheets();
-      if (!raw) {
+      const raw = await fetchAllDataFromSheets(scope);
+      if (!raw || raw.scopeUnsupported) {
         setSyncDiagReport({
           checkedAt: new Date().toLocaleTimeString('id-ID'),
           rawResponse: null,
           hasSettingsSheet: false,
           allMatched: false,
           fields: [],
-          error: 'Gagal mengambil JSON dari Google Sheets API. Pastikan URL Apps Script benar dan sudah di-deploy dengan akses "Anyone".',
+          error: raw?.scopeUnsupported
+            ? 'Google Apps Script Anda masih versi lama (belum mendukung tab Merchandise). Salin kode terbaru dari google-apps-script.gs lalu Deploy > Manage deployments > Edit > New version.'
+            : 'Gagal mengambil JSON dari Google Sheets API. Pastikan URL Apps Script benar dan sudah di-deploy dengan akses "Anyone".',
         });
         return;
       }
@@ -586,13 +610,16 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     setSheetsSyncResult(null);
     try {
       setIsDirtySettings(false);
-      await saveAdminConfigCloud(formData);
-      await saveWAConfigCloud(formWA);
+      await saveAdminConfigCloud(formData, scope);
+      await saveWAConfigCloud(formWA, scope);
       onSaveConfig(formData);
       onSaveWAConfig(formWA);
+      const tabNames = isMerch
+        ? 'MerchProducts, MerchDanaConfig, dan MerchWAConfig'
+        : 'Products, DanaConfig, dan WhatsAppConfig';
       setSheetsSyncResult({
         success: true,
-        message: 'Berhasil mendorong (Push) data ke 3 tabel terpisah di Google Sheets: Products, DanaConfig, dan WhatsAppConfig!',
+        message: `Berhasil mendorong (Push) data ke 3 tabel terpisah di Google Sheets: ${tabNames}!`,
       });
       await handleRunSyncVerification();
     } catch (err: any) {
@@ -609,14 +636,21 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     setSyncingSheets(true);
     setSheetsSyncResult(null);
     try {
-      const data = await fetchAllDataFromSheets();
+      const data = await fetchAllDataFromSheets(scope);
+      if (data?.scopeUnsupported) {
+        setSheetsSyncResult({
+          success: false,
+          message: 'Apps Script masih versi lama & belum mendukung tab Merchandise. Silakan update google-apps-script.gs lalu Deploy New version.',
+        });
+        return;
+      }
       if (data) {
         if (data.orders) {
-          simpleStorage.saveOrders(data.orders);
+          simpleStorage.saveOrders(data.orders, scope);
           if (onOrdersImported) onOrdersImported(data.orders);
         }
         if (data.expenses) {
-          simpleStorage.saveExpenses(data.expenses);
+          simpleStorage.saveExpenses(data.expenses, scope);
           setExpenses(data.expenses);
         }
         const incomingDana = data.danaConfig || data.settings?.danaConfig_v2 || data.settings?.adminConfig;
@@ -632,7 +666,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           };
           setIsDirtySettings(false);
           setFormData(mergedAdmin);
-          simpleStorage.saveAdminConfig(mergedAdmin);
+          simpleStorage.saveAdminConfig(mergedAdmin, scope);
           onSaveConfig(mergedAdmin);
         }
         const incomingWA = data.waConfig || data.settings?.waConfig_v2 || data.settings?.waConfig;
@@ -647,10 +681,13 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           };
           setIsDirtySettings(false);
           setFormWA(mergedWA);
-          simpleStorage.saveWAConfig(mergedWA);
+          simpleStorage.saveWAConfig(mergedWA, scope);
           onSaveWAConfig(mergedWA);
         }
-        setSheetsSyncResult({ success: true, message: 'Berhasil menarik (Pull) seluruh data dari tabel Products, DanaConfig, dan WhatsAppConfig!' });
+        const tabNames = isMerch
+          ? 'MerchProducts, MerchDanaConfig, dan MerchWAConfig'
+          : 'Products, DanaConfig, dan WhatsAppConfig';
+        setSheetsSyncResult({ success: true, message: `Berhasil menarik (Pull) seluruh data dari tabel ${tabNames}!` });
         await handleRunSyncVerification();
       } else {
         setSheetsSyncResult({ success: false, message: 'Gagal mengambil data. Periksa URL Apps Script Anda.' });
@@ -695,28 +732,68 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     }
   };
 
-  // Admin Login States (User: DeltaC, Pass: 12345)
-  const [isAdminLoggedIn, setIsAdminLoggedIn] = useState<boolean>(() => {
-    return sessionStorage.getItem('admin_logged_in') === 'true';
+  // Admin Login States:
+  // - Admin PO PCB / Komponen: DeltaC / 12345 (scope: 'pcb')
+  // - Admin PO Merchandise: DeltaA / 12345 (scope: 'merch')
+  const [adminRole, setAdminRole] = useState<POScope | null>(() => {
+    const savedRole = sessionStorage.getItem('admin_logged_in_role');
+    if (savedRole === 'pcb' || savedRole === 'merch') return savedRole;
+    if (sessionStorage.getItem('admin_logged_in') === 'true') return 'pcb';
+    return null;
   });
+  const isAdminLoggedIn = adminRole !== null;
+  const [loginTargetRole, setLoginTargetRole] = useState<POScope>(scope);
   const [loginUsername, setLoginUsername] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [loginError, setLoginError] = useState<string | null>(null);
+
+  // Ensure parent scope always stays locked to the logged-in admin's role
+  useEffect(() => {
+    if (adminRole && adminRole !== scope && onAdminScopeChange) {
+      onAdminScopeChange(adminRole);
+    }
+  }, [adminRole, scope, onAdminScopeChange]);
+
+  // Reset local form & expense states whenever scope switches
+  useEffect(() => {
+    setIsDirtySettings(false);
+    setFormData(config);
+    setFormWA(waConfig);
+    setSizeInputDrafts({});
+    setExpenses(simpleStorage.getExpenses(scope));
+    setCustomCategories(simpleStorage.getCustomExpenseCategories(scope));
+    setSyncDiagReport(null);
+    setSheetsSyncResult(null);
+  }, [scope]);
 
   const handleLoginSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setLoginError(null);
 
-    // Format username to have first letter capital (e.g. delta -> Delta)
-    const formattedUser = loginUsername.trim()
-      ? loginUsername.trim().charAt(0).toUpperCase() + loginUsername.trim().slice(1)
-      : '';
+    const normalizedUser = loginUsername.trim().toLowerCase();
 
-    if (formattedUser === 'DeltaC' && loginPassword === '12345') {
-      setIsAdminLoggedIn(true);
-      sessionStorage.setItem('admin_logged_in', 'true');
+    if (loginTargetRole === 'pcb') {
+      if (normalizedUser === 'deltac' && loginPassword === '12345') {
+        setAdminRole('pcb');
+        sessionStorage.setItem('admin_logged_in_role', 'pcb');
+        sessionStorage.setItem('admin_logged_in', 'true');
+        onAdminScopeChange?.('pcb');
+      } else if (normalizedUser === 'deltaa') {
+        setLoginError('Akun DeltaA adalah Admin Merchandise. Silakan pilih "Admin Merchandise" di atas.');
+      } else {
+        setLoginError('Username atau Password Admin PCB salah!');
+      }
     } else {
-      setLoginError('Username atau Password salah!');
+      if (normalizedUser === 'deltaa' && loginPassword === '12345') {
+        setAdminRole('merch');
+        sessionStorage.setItem('admin_logged_in_role', 'merch');
+        sessionStorage.setItem('admin_logged_in', 'true');
+        onAdminScopeChange?.('merch');
+      } else if (normalizedUser === 'deltac') {
+        setLoginError('Akun DeltaC adalah Admin PCB. Silakan pilih "Admin PCB" di atas.');
+      } else {
+        setLoginError('Username atau Password Admin Merchandise salah!');
+      }
     }
   };
 
@@ -735,14 +812,13 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const [resequenceAfterDelete, setResequenceAfterDelete] = useState(true);
   const [confirmClearAllOrders, setConfirmClearAllOrders] = useState(false);
 
-
-  // Real-time Cloud subscription for Operational Expenses
+  // Real-time Cloud subscription for Operational Expenses per scope
   useEffect(() => {
     const unsubExpenses = subscribeToExpenses((cloudExpenses) => {
       setExpenses(cloudExpenses);
-    });
+    }, scope);
     return () => unsubExpenses();
-  }, []);
+  }, [scope]);
 
   // Initialize draft shipping data from orders prop
   useEffect(() => {
@@ -869,7 +945,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     setCustomCategoryInputInForm('');
     setExpenseForm({
       title: '',
-      category: DEFAULT_EXPENSE_CATEGORIES[0] || 'Cetak PCB',
+      category: defaultCategoriesForScope[0] || 'Cetak PCB',
       amount: '',
       date: new Date().toISOString().slice(0, 10),
       paymentMethod: 'Tunai (Cash)',
@@ -903,7 +979,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       alert(`Kategori "${clean}" sudah ada di dalam daftar.`);
       return;
     }
-    const updated = simpleStorage.addCustomExpenseCategory(clean);
+    const updated = simpleStorage.addCustomExpenseCategory(clean, scope);
     setCustomCategories(updated);
     setNewCategoryInput('');
     setIsAddCategoryModalOpen(false);
@@ -931,7 +1007,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         return;
       }
       finalCategory = cleanCustom;
-      const updated = simpleStorage.addCustomExpenseCategory(cleanCustom);
+      const updated = simpleStorage.addCustomExpenseCategory(cleanCustom, scope);
       setCustomCategories(updated);
     }
 
@@ -946,7 +1022,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         recipientOrVendor: expenseForm.recipientOrVendor.trim(),
         notes: expenseForm.notes.trim(),
       };
-      await updateExpenseCloud(updated);
+      await updateExpenseCloud(updated, scope);
       setSavedSuccess(true);
       setTimeout(() => setSavedSuccess(false), 2500);
     } else {
@@ -960,9 +1036,9 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         recipientOrVendor: expenseForm.recipientOrVendor.trim(),
         notes: expenseForm.notes.trim(),
         createdAt: new Date().toISOString(),
-        createdBy: 'Admin (DeltaC)',
+        createdBy: isMerch ? 'Admin Merchandise (DeltaA)' : 'Admin (DeltaC)',
       };
-      await saveExpenseCloud(newExp);
+      await saveExpenseCloud(newExp, scope);
       setSavedSuccess(true);
       setTimeout(() => setSavedSuccess(false), 2500);
     }
@@ -975,7 +1051,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
   const handleConfirmDeleteExpense = async () => {
     if (!expenseToDelete) return;
-    await deleteExpenseCloud(expenseToDelete.id);
+    await deleteExpenseCloud(expenseToDelete.id, scope);
     setExpenseToDelete(null);
     setSavedSuccess(true);
     setTimeout(() => setSavedSuccess(false), 2500);
@@ -1089,7 +1165,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     setIsImportingDB(true);
     setImportError(null);
     try {
-      const res = await importDatabaseBackupCloud(importFile.rawContent, importMode);
+      const res = await importDatabaseBackupCloud(importFile.rawContent, importMode, scope);
       if (onOrdersImported && res.finalOrders) {
         onOrdersImported(res.finalOrders);
       }
@@ -1372,7 +1448,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
   // Filtered orders for payment status check & Tandai Lunas
   const searchFilterActive = Boolean(
-    searchPO.trim() || searchName.trim() || searchPhone.trim() || statusFilter !== 'ALL'
+    searchPO.trim() || statusFilter !== 'ALL'
   );
 
   const filteredOrders = orders.filter((order) => {
@@ -1381,20 +1457,16 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     const custName = order.customerName || '';
     const custPhone = order.customerPhone || '';
 
-    const matchPO =
-      !searchPO.trim() ||
-      poNum.toLowerCase().includes(searchPO.trim().toLowerCase());
-    const matchName =
-      !searchName.trim() ||
-      custName.toLowerCase().includes(searchName.trim().toLowerCase());
-
-    const cleanSearchPhone = searchPhone.trim().replace(/\D/g, '');
+    const q = searchPO.trim().toLowerCase();
+    const cleanQDigits = searchPO.trim().replace(/\D/g, '');
     const cleanCustPhone = custPhone.replace(/\D/g, '');
-    const matchPhone =
-      !searchPhone.trim() ||
-      (cleanSearchPhone
-        ? cleanCustPhone.includes(cleanSearchPhone) || custPhone.toLowerCase().includes(searchPhone.trim().toLowerCase())
-        : custPhone.toLowerCase().includes(searchPhone.trim().toLowerCase()));
+
+    const matchQuery =
+      !q ||
+      poNum.toLowerCase().includes(q) ||
+      custName.toLowerCase().includes(q) ||
+      custPhone.toLowerCase().includes(q) ||
+      (cleanQDigits.length >= 3 && cleanCustPhone.includes(cleanQDigits));
 
     const isPaid = order.paymentStatus === 'PAID';
     const isDuplicateNameAddress = duplicateNameAddressInfo.duplicateOrderIds.has(order.id);
@@ -1410,12 +1482,11 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         ? isDuplicateNameAddress
         : true;
 
-    if (statusFilter === 'SEARCH_ONLY') {
-      const hasQuery = Boolean(searchPO.trim() || searchName.trim() || searchPhone.trim());
-      if (!hasQuery) return false;
+    if (statusFilter === 'SEARCH_ONLY' && !q) {
+      return false;
     }
 
-    return matchPO && matchName && matchPhone && matchStatus;
+    return matchQuery && matchStatus;
   });
 
   // Filtered orders for Status Proses Kirim
@@ -1541,7 +1612,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const handleProductChange = (
     index: number,
     field: keyof ProductSetting,
-    value: string | number | boolean
+    value: string | number | boolean | string[]
   ) => {
     const updated = [...formData.products];
     updated[index] = {
@@ -1567,9 +1638,11 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
   const handleResetToDefault = () => {
     if (confirm('Kembalikan semua harga, stok barang, dan nomor DANA ke setelan awal pabrik?')) {
+      const defaultCfg = getDefaultAdminConfig(scope);
       setIsDirtySettings(false);
-      setFormData(DEFAULT_ADMIN_CONFIG);
-      onSaveConfig(DEFAULT_ADMIN_CONFIG);
+      setSizeInputDrafts({});
+      setFormData(defaultCfg);
+      onSaveConfig(defaultCfg);
       setSavedSuccess(true);
       setTimeout(() => setSavedSuccess(false), 3000);
     }
@@ -1601,84 +1674,165 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   };
 
   if (!isAdminLoggedIn) {
+    const isMerchLogin = loginTargetRole === 'merch';
     return (
-      <div className="max-w-md mx-auto py-12 px-4">
-        <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xl p-8 space-y-6">
-          <div className="text-center space-y-2">
-            <div className="w-14 h-14 rounded-2xl bg-indigo-600 text-white flex items-center justify-center mx-auto shadow-lg shadow-indigo-600/30">
-              <ShieldCheck className="w-7 h-7" />
-            </div>
-            <h2 className="text-xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-              Login Panel Admin
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Silakan masukkan kredensial admin untuk mengakses panel kontrol sistem.
-            </p>
-          </div>
-
-          {loginError && (
-            <div className="p-3 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 rounded-xl border border-rose-200 dark:border-rose-800 text-xs flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
-              <span>{loginError}</span>
-            </div>
-          )}
-
-          <form onSubmit={handleLoginSubmit} className="space-y-4 text-xs">
-            <div className="space-y-1.5">
-              <label className="block font-semibold text-slate-700 dark:text-slate-300">
-                Username Admin
-              </label>
-              <input
-                type="text"
-                required
-                value={loginUsername}
-                onChange={(e) => {
-                  let val = e.target.value;
-                  // Auto uppercase first letter as user types
-                  if (val.length > 0) {
-                    val = val.charAt(0).toUpperCase() + val.slice(1);
-                  }
-                  setLoginUsername(val);
-                }}
-                placeholder="Contoh: WaveId"
-                className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none font-medium text-slate-900 dark:text-white"
-              />
-              <span className="text-[10px] text-slate-400">Huruf depan otomatis menjadi kapital (misal: delta menjadi Delta)</span>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="block font-semibold text-slate-700 dark:text-slate-300">
-                Password
-              </label>
-              <input
-                type="password"
-                required
-                value={loginPassword}
-                onChange={(e) => setLoginPassword(e.target.value)}
-                placeholder="••••"
-                className="w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none font-mono text-slate-900 dark:text-white"
-              />
-            </div>
-
-            <div className="pt-2">
-              <button
-                type="submit"
-                className="w-full py-3 px-4 text-white font-extrabold text-xs rounded-xl shadow-md transition-all cursor-pointer btn-gradient"
+      <div className="max-w-md mx-auto py-8 sm:py-12 px-3 sm:px-4">
+        <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-xl overflow-hidden">
+          <div className={`h-1.5 w-full ${isMerchLogin ? 'bg-gradient-to-r from-fuchsia-500 via-pink-500 to-purple-500' : 'bg-gradient-to-r from-indigo-500 via-blue-500 to-cyan-500'}`} />
+          <div className="p-6 sm:p-8 space-y-5">
+            <div className="text-center space-y-2">
+              <div
+                className={`w-14 h-14 rounded-2xl text-white flex items-center justify-center mx-auto shadow-lg transition-colors ${
+                  isMerchLogin
+                    ? 'bg-fuchsia-600 shadow-fuchsia-600/30'
+                    : 'bg-indigo-600 shadow-indigo-600/30'
+                }`}
               >
-                <ShieldCheck className="w-4 h-4" />
-                <span>Masuk Panel Admin</span>
+                {isMerchLogin ? <ShoppingBag className="w-7 h-7" /> : <Cpu className="w-7 h-7" />}
+              </div>
+              <h2 className="text-xl font-extrabold text-slate-900 dark:text-white tracking-tight">
+                {isMerchLogin ? 'Login Admin Merchandise' : 'Login Admin PCB'}
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Pilih divisi panel admin lalu masukkan username &amp; password Anda.
+              </p>
+            </div>
+
+            {/* Pilihan Divisi Admin: Admin PCB vs Admin Merchandise */}
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setLoginTargetRole('pcb');
+                  setLoginError(null);
+                }}
+                className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer flex flex-col gap-1.5 ${
+                  !isMerchLogin
+                    ? 'bg-indigo-50 dark:bg-indigo-950/60 border-indigo-500 dark:border-indigo-400 shadow-sm ring-2 ring-indigo-500/20'
+                    : 'bg-slate-50 dark:bg-slate-900/60 border-slate-200 dark:border-slate-700 hover:border-indigo-300 dark:hover:border-indigo-700'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <div
+                    className={`w-8 h-8 rounded-lg flex items-center justify-center ${
+                      !isMerchLogin
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-indigo-100 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400'
+                    }`}
+                  >
+                    <Cpu className="w-4 h-4" />
+                  </div>
+                  {!isMerchLogin && <CheckCircle2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />}
+                </div>
+                <div>
+                  <div className="font-extrabold text-xs text-slate-900 dark:text-white">
+                    Admin PCB
+                  </div>
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400 leading-tight">
+                    PO PCB &amp; Komponen
+                  </div>
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setLoginTargetRole('merch');
+                  setLoginError(null);
+                }}
+                className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer flex flex-col gap-1.5 ${
+                  isMerchLogin
+                    ? 'bg-fuchsia-50 dark:bg-fuchsia-950/60 border-fuchsia-500 dark:border-fuchsia-400 shadow-sm ring-2 ring-fuchsia-500/20'
+                    : 'bg-slate-50 dark:bg-slate-900/60 border-slate-200 dark:border-slate-700 hover:border-fuchsia-300 dark:hover:border-fuchsia-700'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <div
+                    className={`w-8 h-8 rounded-lg flex items-center justify-center ${
+                      isMerchLogin
+                        ? 'bg-fuchsia-600 text-white'
+                        : 'bg-fuchsia-100 dark:bg-fuchsia-950 text-fuchsia-600 dark:text-fuchsia-400'
+                    }`}
+                  >
+                    <ShoppingBag className="w-4 h-4" />
+                  </div>
+                  {isMerchLogin && <CheckCircle2 className="w-4 h-4 text-fuchsia-600 dark:text-fuchsia-400" />}
+                </div>
+                <div>
+                  <div className="font-extrabold text-xs text-slate-900 dark:text-white">
+                    Admin Merchandise
+                  </div>
+                  <div className="text-[10px] text-slate-500 dark:text-slate-400 leading-tight">
+                    Kaos &amp; Acrylic Box
+                  </div>
+                </div>
               </button>
             </div>
-          </form>
 
-          <div className="text-center pt-2 border-t border-slate-100 dark:border-slate-700">
-            <button
-              type="button"
-              onClick={onNavigateToForm}
-              className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
-            >
-              ← Kembali ke Form Pemesanan
-            </button>
+            {loginError && (
+              <div className="p-3 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 rounded-xl border border-rose-200 dark:border-rose-800 text-xs flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
+                <span>{loginError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleLoginSubmit} className="space-y-4 text-xs">
+              <div className="space-y-1.5">
+                <label className="block font-semibold text-slate-700 dark:text-slate-300">
+                  {isMerchLogin ? 'Username Admin Merchandise' : 'Username Admin PCB'}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={loginUsername}
+                  onChange={(e) => setLoginUsername(e.target.value)}
+                  placeholder={isMerchLogin ? 'Masukkan username Admin Merchandise...' : 'Masukkan username Admin PCB...'}
+                  className={`w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl focus:ring-2 focus:outline-none font-medium text-slate-900 dark:text-white ${
+                    isMerchLogin ? 'focus:ring-fuchsia-500' : 'focus:ring-indigo-500'
+                  }`}
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block font-semibold text-slate-700 dark:text-slate-300">
+                  Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  value={loginPassword}
+                  onChange={(e) => setLoginPassword(e.target.value)}
+                  placeholder="•••••"
+                  className={`w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl focus:ring-2 focus:outline-none font-mono text-slate-900 dark:text-white ${
+                    isMerchLogin ? 'focus:ring-fuchsia-500' : 'focus:ring-indigo-500'
+                  }`}
+                />
+              </div>
+
+              <div className="pt-2">
+                <button
+                  type="submit"
+                  className={`w-full py-3 px-4 text-white font-extrabold text-xs rounded-xl shadow-md transition-all cursor-pointer inline-flex items-center justify-center gap-2 ${
+                    isMerchLogin
+                      ? 'bg-gradient-to-r from-fuchsia-600 to-purple-600 hover:from-fuchsia-700 hover:to-purple-700 shadow-fuchsia-600/25'
+                      : 'btn-gradient'
+                  }`}
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>{isMerchLogin ? 'Masuk Panel Admin Merchandise' : 'Masuk Panel Admin PCB'}</span>
+                </button>
+              </div>
+            </form>
+
+            <div className="text-center pt-2 border-t border-slate-100 dark:border-slate-700">
+              <button
+                type="button"
+                onClick={onNavigateToForm}
+                className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+              >
+                ← Kembali ke Form Pemesanan
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -1686,893 +1840,810 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   }
 
   return (
-    <div className="max-w-4xl mx-auto py-4 space-y-6">
-      
-      {/* Top Banner / Header of Admin Panel */}
-      <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700/80 p-5 sm:p-6 shadow-sm space-y-4">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-                Panel Kontrol Admin
-              </h1>
-              <span className="px-2.5 py-0.5 text-[10px] font-mono font-bold bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300 rounded-full border border-indigo-200 dark:border-indigo-800 flex items-center gap-1">
-                <Cloud className="w-3 h-3 text-indigo-500" />
-                <span>REAL-TIME CLOUD</span>
-              </span>
+    <div className="max-w-4xl mx-auto py-2 sm:py-3 space-y-4">
+      {/* Compact Minimalist Admin Header */}
+      <div className="bg-white dark:bg-slate-800/95 rounded-2xl border border-slate-200 dark:border-slate-700/80 px-4 py-3.5 sm:px-5 sm:py-4 shadow-xs">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0 shadow-xs ${
+                isMerch ? 'bg-fuchsia-600' : 'bg-indigo-600'
+              }`}
+            >
+              {isMerch ? <ShoppingBag className="w-5 h-5" /> : <Cpu className="w-5 h-5" />}
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-              Kelola pesanan, verifikasi bayar, resi pengiriman, stok katalog, biaya operasional &amp; ekspor laporan.
-            </p>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white tracking-tight truncate">
+                  {isMerch ? 'Admin Merchandise' : 'Admin PCB'}
+                </h1>
+                <span
+                  className={`px-2 py-0.5 text-[10px] font-mono font-bold rounded-md border ${
+                    isMerch
+                      ? 'bg-fuchsia-50 text-fuchsia-700 dark:bg-fuchsia-950/70 dark:text-fuchsia-300 border-fuchsia-200 dark:border-fuchsia-800'
+                      : 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
+                  }`}
+                >
+                  {isMerch ? 'DeltaA' : 'DeltaC'}
+                </span>
+                <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                  <span>Cloud Aktif</span>
+                </span>
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                {isMerch
+                  ? 'Kelola pesanan Merchandise, ukuran, stok & laporan'
+                  : 'Kelola pesanan PCB, pembayaran, resi, stok & laporan'}
+              </p>
+            </div>
           </div>
 
-          <div className="flex items-center gap-2 self-stretch md:self-auto flex-wrap">
+          <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            {/* Compact Reports Dropdown */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setShowReportsMenu((prev) => !prev)}
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/70 rounded-xl border border-indigo-200 dark:border-indigo-800 transition-colors cursor-pointer"
+                title="Unduh Laporan Excel, PDF, atau CSV"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Laporan</span>
+                <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showReportsMenu ? 'rotate-180' : ''}`} />
+              </button>
+
+              {showReportsMenu && (
+                <>
+                  <div
+                    className="fixed inset-0 z-30"
+                    onClick={() => setShowReportsMenu(false)}
+                  />
+                  <div className="absolute left-0 sm:left-auto sm:right-0 mt-1.5 w-52 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700 shadow-xl py-1.5 z-40 text-xs animate-in fade-in duration-100">
+                    <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Unduh Rekapitulasi
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowReportsMenu(false);
+                        exportCombinedReportToExcel(orders, expenses);
+                      }}
+                      className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-slate-700/70 text-slate-700 dark:text-slate-200 font-semibold flex items-center gap-2 cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-500" />
+                      <span>Laba Rugi (Excel)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowReportsMenu(false);
+                        exportCombinedReportToPDF(orders, expenses);
+                      }}
+                      className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-slate-700/70 text-slate-700 dark:text-slate-200 font-semibold flex items-center gap-2 cursor-pointer"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-indigo-500" />
+                      <span>Laba Rugi (PDF)</span>
+                    </button>
+                    <div className="my-1 border-t border-slate-100 dark:border-slate-700" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowReportsMenu(false);
+                        exportToExcel(orders);
+                      }}
+                      className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-slate-700/70 text-slate-700 dark:text-slate-200 font-medium flex items-center gap-2 cursor-pointer"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-500" />
+                      <span>Rekap PO (Excel)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowReportsMenu(false);
+                        exportToPDF(orders);
+                      }}
+                      className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-slate-700/70 text-slate-700 dark:text-slate-200 font-medium flex items-center gap-2 cursor-pointer"
+                    >
+                      <FileText className="w-3.5 h-3.5 text-emerald-500" />
+                      <span>Rekap PO (PDF)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowReportsMenu(false);
+                        handleExportCSV();
+                      }}
+                      className="w-full px-3 py-2 text-left hover:bg-slate-100 dark:hover:bg-slate-700/70 text-slate-700 dark:text-slate-200 font-medium flex items-center gap-2 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5 text-slate-400" />
+                      <span>Data Pesanan (CSV)</span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+
             <button
               type="button"
               onClick={onNavigateToForm}
-              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-700/70 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl transition-all border border-slate-200 dark:border-slate-600 shadow-2xs cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-700/70 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl border border-slate-200 dark:border-slate-600 transition-colors cursor-pointer"
             >
-              <Eye className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-              <span>Form Pembeli</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setAdminTab('sheets')}
-              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900 rounded-xl transition-all border border-indigo-300 dark:border-indigo-800 shadow-2xs cursor-pointer"
-            >
-              <FileSpreadsheet className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-              <span>Database Google Sheets</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                const el = document.getElementById('database-management-section');
-                if (el) {
-                  el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                } else {
-                  setAdminTab('database');
-                }
-              }}
-              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900 rounded-xl transition-all border border-indigo-300 dark:border-indigo-800 shadow-2xs cursor-pointer"
-            >
-              <Database className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-              <span>Backup/Restore</span>
+              <Eye className="w-3.5 h-3.5 text-slate-500 dark:text-slate-300" />
+              <span>Form</span>
             </button>
 
             <button
               type="button"
               onClick={() => {
                 sessionStorage.removeItem('admin_logged_in');
-                setIsAdminLoggedIn(false);
+                sessionStorage.removeItem('admin_logged_in_role');
+                setAdminRole(null);
+                setLoginUsername('');
+                setLoginPassword('');
               }}
-              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-bold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 dark:hover:bg-rose-900 rounded-xl transition-all border border-rose-300 dark:border-rose-800 shadow-2xs cursor-pointer"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-bold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 dark:hover:bg-rose-900 rounded-xl border border-rose-200 dark:border-rose-800 transition-colors cursor-pointer"
               title="Keluar / Logout dari sesi admin"
             >
-              <LogOut className="w-4 h-4 text-rose-600" />
+              <LogOut className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
               <span>Logout</span>
             </button>
           </div>
         </div>
-
-        {/* Quick Report Download Bar */}
-        <div className="pt-3 border-t border-slate-100 dark:border-slate-700/80 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs">
-          <span className="font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
-            <FileText className="w-4 h-4 text-indigo-500" />
-            <span>Pusat Unduh Laporan Rekapitulasi:</span>
-          </span>
-
-          <div className="flex items-center gap-1.5 flex-wrap w-full sm:w-auto">
-            {/* Combined Laba Rugi Reports */}
-            <button
-              type="button"
-              onClick={() => exportCombinedReportToExcel(orders, expenses)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-indigo-800 dark:text-indigo-200 bg-indigo-50 dark:bg-indigo-950/80 hover:bg-indigo-100 dark:hover:bg-indigo-900 rounded-lg transition-all border border-indigo-200 dark:border-indigo-800 shadow-2xs cursor-pointer"
-              title="Download Laporan Laba Rugi Gabungan (Excel .xlsx)"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-              <span>📊 Laba Rugi (Excel)</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => exportCombinedReportToPDF(orders, expenses)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-bold text-indigo-800 dark:text-indigo-200 bg-indigo-50 dark:bg-indigo-950/80 hover:bg-indigo-100 dark:hover:bg-indigo-900 rounded-lg transition-all border border-indigo-200 dark:border-indigo-800 shadow-2xs cursor-pointer"
-              title="Download Laporan Laba Rugi Gabungan (PDF)"
-            >
-              <FileText className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-              <span>📄 Laba Rugi (PDF)</span>
-            </button>
-
-            {/* Individual PO Reports */}
-            <button
-              type="button"
-              onClick={() => exportToExcel(orders)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900 rounded-lg transition-all border border-emerald-200 dark:border-emerald-800 cursor-pointer"
-              title="Download rekap khusus pesanan (Excel)"
-            >
-              <span>Excel PO</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => exportToPDF(orders)}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900 rounded-lg transition-all border border-emerald-200 dark:border-emerald-800 cursor-pointer"
-              title="Download rekap khusus pesanan (PDF)"
-            >
-              <span>PDF PO</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={handleExportCSV}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-300 bg-slate-100 dark:bg-slate-700/60 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-all border border-slate-200 dark:border-slate-600 cursor-pointer"
-              title="Download CSV Pesanan"
-            >
-              <span>CSV</span>
-            </button>
-          </div>
-        </div>
       </div>
 
-      {/* Metrics / Statistics Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3.5">
-        {/* Total Omzet */}
-        <div className="p-4 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700/80 shadow-2xs">
-          <div className="flex items-center justify-between text-slate-400 text-[11px] mb-1">
-            <span className="font-semibold uppercase tracking-wider">Total Omzet</span>
-            <TrendingUp className="w-4 h-4 text-emerald-500" />
+      {/* Symmetrical Proportional KPI Strip (5 equal columns on desktop, 2+2+1 on mobile) */}
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+        {/* 1. Omzet */}
+        <div className="p-3 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700/80 shadow-2xs flex flex-col justify-between">
+          <div className="flex items-center justify-between text-slate-400 text-[10px] font-semibold uppercase tracking-wider">
+            <span>Omzet</span>
+            <TrendingUp className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
           </div>
-          <div className="font-mono font-bold text-base sm:text-lg text-emerald-600 dark:text-emerald-400">
+          <div className="font-mono font-bold text-sm text-emerald-600 dark:text-emerald-400 mt-1 truncate">
             Rp {totalRevenue.toLocaleString('id-ID')}
           </div>
-          <div className="text-[10px] text-slate-400 mt-1">
-            Dari {orders.length} pesanan masuk
+          <div className="text-[10px] text-slate-400 mt-0.5 truncate">
+            {orders.length} pesanan
           </div>
         </div>
 
-        {/* Total PO Masuk & Status */}
-        <div className="p-4 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700/80 shadow-2xs">
-          <div className="flex items-center justify-between text-slate-400 text-[11px] mb-1">
-            <span className="font-semibold uppercase tracking-wider">Status Pembayaran</span>
-            <CheckCircle className="w-4 h-4 text-emerald-500" />
+        {/* 2. Pembayaran */}
+        <div
+          onClick={() => setAdminTab('payment')}
+          className="p-3 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700/80 shadow-2xs flex flex-col justify-between cursor-pointer hover:border-emerald-400 dark:hover:border-emerald-700 transition-colors"
+        >
+          <div className="flex items-center justify-between text-slate-400 text-[10px] font-semibold uppercase tracking-wider">
+            <span>Lunas</span>
+            <CheckCircle className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
           </div>
-          <div className="font-mono font-bold text-base sm:text-lg text-emerald-600 dark:text-emerald-400">
-            {paidOrdersCount} <span className="text-xs font-sans text-slate-500 font-normal">Lunas</span>
+          <div className="font-mono font-bold text-sm text-emerald-600 dark:text-emerald-400 mt-1">
+            {paidOrdersCount} <span className="text-[10px] font-sans text-slate-400 font-normal">PO</span>
           </div>
-          <div className="text-[10px] text-amber-600 dark:text-amber-400 font-semibold mt-1">
-            {pendingOrdersCount} Menunggu Pembayaran
-          </div>
-        </div>
-
-        {/* Status Pengiriman */}
-        <div className="p-4 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700/80 shadow-2xs">
-          <div className="flex items-center justify-between text-slate-400 text-[11px] mb-1">
-            <span className="font-semibold uppercase tracking-wider">Status Kirim</span>
-            <Truck className="w-4 h-4 text-blue-500" />
-          </div>
-          <div className="font-mono font-bold text-base sm:text-lg text-blue-600 dark:text-blue-400">
-            {shippedCount} <span className="text-xs font-sans text-slate-500 font-normal">Dikirim</span>
-          </div>
-          <div className="text-[10px] text-slate-400 mt-1">
-            {pendingShipCount} Belum Dikirim
+          <div className="text-[10px] text-amber-600 dark:text-amber-400 font-semibold mt-0.5 truncate">
+            {pendingOrdersCount} pending
           </div>
         </div>
 
-        {/* Total Unit Produk Ter-PO Quick Metric */}
+        {/* 3. Pengiriman */}
+        <div
+          onClick={() => setAdminTab('shipping')}
+          className="p-3 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700/80 shadow-2xs flex flex-col justify-between cursor-pointer hover:border-blue-400 dark:hover:border-blue-700 transition-colors"
+        >
+          <div className="flex items-center justify-between text-slate-400 text-[10px] font-semibold uppercase tracking-wider">
+            <span>Dikirim</span>
+            <Truck className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+          </div>
+          <div className="font-mono font-bold text-sm text-blue-600 dark:text-blue-400 mt-1">
+            {shippedCount} <span className="text-[10px] font-sans text-slate-400 font-normal">PO</span>
+          </div>
+          <div className="text-[10px] text-slate-400 mt-0.5 truncate">
+            {pendingShipCount} belum kirim
+          </div>
+        </div>
+
+        {/* 4. Produk Ter-PO */}
         <div
           onClick={toggleProductSalesRecap}
-          className="p-4 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700/80 shadow-2xs cursor-pointer hover:border-indigo-400 dark:hover:border-indigo-700 transition-all"
-          title="Klik untuk menampilkan / menyembunyikan rincian produk ter-PO"
+          className="p-3 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700/80 shadow-2xs flex flex-col justify-between cursor-pointer hover:border-indigo-400 dark:hover:border-indigo-700 transition-colors"
+          title="Klik untuk tampilkan / sembunyikan rincian produk ter-PO"
         >
-          <div className="flex items-center justify-between text-slate-400 text-[11px] mb-1">
-            <span className="font-semibold uppercase tracking-wider truncate">Total Produk Ter-PO</span>
-            <Package className="w-4 h-4 text-indigo-500 shrink-0" />
+          <div className="flex items-center justify-between text-slate-400 text-[10px] font-semibold uppercase tracking-wider">
+            <span>Ter-PO</span>
+            <Package className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
           </div>
-          <div className="font-mono font-bold text-base sm:text-lg text-indigo-600 dark:text-indigo-400">
-            {productSalesSummary.grandTotalUnits} <span className="text-xs font-sans text-slate-500">unit</span>
+          <div className="font-mono font-bold text-sm text-indigo-600 dark:text-indigo-400 mt-1">
+            {productSalesSummary.grandTotalUnits} <span className="text-[10px] font-sans text-slate-400 font-normal">unit</span>
           </div>
-          <div className="text-[10px] text-slate-400 mt-1 flex items-center justify-between">
-            <span className="text-emerald-600 dark:text-emerald-400 font-semibold">Lunas: {productSalesSummary.grandPaidUnits}</span>
-            <span className="text-amber-600 dark:text-amber-400 font-semibold">Pending: {productSalesSummary.grandPendingUnits}</span>
+          <div className="text-[10px] text-slate-400 mt-0.5 truncate">
+            {productSalesSummary.grandPaidUnits} lunas · {productSalesSummary.grandPendingUnits} pending
           </div>
         </div>
 
-        {/* Biaya Operasional Quick Metric */}
+        {/* 5. Biaya Operasional */}
         <div
           onClick={() => setAdminTab('expenses')}
-          className="p-4 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700/80 shadow-2xs cursor-pointer hover:border-rose-400 dark:hover:border-rose-700 transition-all col-span-2 sm:col-span-1"
-          title="Klik untuk membuka menu Biaya Operasional"
+          className="p-3 bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700/80 shadow-2xs flex flex-col justify-between cursor-pointer hover:border-rose-400 dark:hover:border-rose-700 transition-colors col-span-2 sm:col-span-1"
+          title="Klik untuk membuka menu Operasional"
         >
-          <div className="flex items-center justify-between text-slate-400 text-[11px] mb-1">
-            <span className="font-semibold uppercase tracking-wider text-rose-600 dark:text-rose-400">Biaya Ops</span>
-            <Receipt className="w-4 h-4 text-rose-500" />
+          <div className="flex items-center justify-between text-rose-500 dark:text-rose-400 text-[10px] font-semibold uppercase tracking-wider">
+            <span>Biaya Ops</span>
+            <Receipt className="w-3.5 h-3.5 text-rose-500 shrink-0" />
           </div>
-          <div className="font-mono font-bold text-base sm:text-lg text-rose-600 dark:text-rose-400">
+          <div className="font-mono font-bold text-sm text-rose-600 dark:text-rose-400 mt-1 truncate">
             Rp {totalExpenseAmount.toLocaleString('id-ID')}
           </div>
-          <div className="text-[10px] text-slate-400 mt-1 flex items-center justify-between">
-            <span>{expenses.length} item</span>
-            <span className={`font-bold ${netCashFlow >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
-              Kas: Rp {netCashFlow.toLocaleString('id-ID')}
-            </span>
+          <div className={`text-[10px] font-semibold mt-0.5 truncate ${netCashFlow >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500'}`}>
+            Kas: Rp {netCashFlow.toLocaleString('id-ID')}
           </div>
         </div>
       </div>
 
-      {/* Ringkasan Rincian Jumlah + Produk yang Terjual / Ter-PO (Bisa Disembunyikan) */}
-      <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700/80 p-4 sm:p-5 shadow-2xs space-y-3">
-        <div
-          className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
-            showProductSalesRecap ? 'pb-2.5 border-b border-slate-100 dark:border-slate-700/70' : ''
-          }`}
+      {/* Compact Collapsible Product Sales Recap Bar */}
+      <div className="bg-white dark:bg-slate-800 rounded-xl border border-slate-200 dark:border-slate-700/80 px-3.5 py-2.5 shadow-2xs space-y-3">
+        <button
+          type="button"
+          onClick={toggleProductSalesRecap}
+          className="w-full flex items-center justify-between gap-2 text-left cursor-pointer select-none"
         >
-          <div
-            onClick={toggleProductSalesRecap}
-            className="flex items-center gap-2 cursor-pointer select-none"
-          >
-            <Boxes className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
-            <h2 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white">
-              Rekapitulasi Jumlah &amp; Produk yang Terjual / Ter-PO
-            </h2>
+          <div className="flex items-center gap-2 min-w-0">
+            <Boxes className="w-4 h-4 text-indigo-500 shrink-0" />
+            <span className="text-xs font-bold text-slate-800 dark:text-slate-100 truncate">
+              Rincian Produk Ter-PO
+            </span>
+            <span className="hidden xs:inline-block text-[10px] font-mono text-slate-500 dark:text-slate-400 bg-slate-100 dark:bg-slate-700/70 px-2 py-0.5 rounded-md">
+              {productSalesSummary.grandTotalUnits} unit
+            </span>
           </div>
 
-          <div className="flex items-center justify-between sm:justify-end gap-2 text-[11px] font-semibold flex-wrap">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="px-2.5 py-0.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/70 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800">
-                Total Ter-PO: <strong className="font-mono">{productSalesSummary.grandTotalUnits} unit</strong>
-              </span>
-              <span className="px-2.5 py-0.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
-                Sudah Lunas: <strong className="font-mono">{productSalesSummary.grandPaidUnits} unit</strong>
-              </span>
-              <span className="px-2.5 py-0.5 rounded-lg bg-amber-50 dark:bg-amber-950/70 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800">
-                Belum Lunas: <strong className="font-mono">{productSalesSummary.grandPendingUnits} unit</strong>
-              </span>
-            </div>
-
-            <button
-              type="button"
-              onClick={toggleProductSalesRecap}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-700/80 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-600 transition-colors cursor-pointer text-[11px] font-bold shrink-0"
-              title={showProductSalesRecap ? 'Sembunyikan rincian produk' : 'Tampilkan rincian produk'}
-            >
-              {showProductSalesRecap ? (
-                <>
-                  <EyeOff className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-                  <span>Sembunyikan</span>
-                  <ChevronUp className="w-3.5 h-3.5" />
-                </>
-              ) : (
-                <>
-                  <Eye className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                  <span>Tampilkan ({productSalesSummary.list.length} Produk)</span>
-                  <ChevronDown className="w-3.5 h-3.5" />
-                </>
-              )}
-            </button>
-          </div>
-        </div>
+          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-600 dark:text-indigo-400 shrink-0">
+            <span>{showProductSalesRecap ? 'Tutup' : `Lihat (${productSalesSummary.list.length})`}</span>
+            {showProductSalesRecap ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+          </span>
+        </button>
 
         {showProductSalesRecap && (
-          productSalesSummary.list.length > 0 ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3 animate-in fade-in duration-150">
-              {productSalesSummary.list.map((item) => (
-                <div
-                  key={item.name}
-                  className="p-3.5 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700/80 flex flex-col justify-between gap-2"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="font-extrabold text-xs text-slate-900 dark:text-white truncate" title={item.name}>
-                        {item.name}
+          <div className="pt-2.5 border-t border-slate-100 dark:border-slate-700/70">
+            {productSalesSummary.list.length > 0 ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5 animate-in fade-in duration-150">
+                {productSalesSummary.list.map((item) => (
+                  <div
+                    key={item.name}
+                    className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700/80 flex flex-col justify-between gap-2"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="font-bold text-xs text-slate-900 dark:text-white truncate" title={item.name}>
+                          {item.name}
+                        </div>
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          {item.orderCount} PO · <strong className="font-mono text-slate-700 dark:text-slate-300">Rp {item.totalRevenue.toLocaleString('id-ID')}</strong>
+                        </div>
                       </div>
-                      <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
-                        Dipesan di <strong>{item.orderCount} PO</strong> • Omzet:{' '}
-                        <strong className="font-mono text-slate-700 dark:text-slate-300">
-                          Rp {item.totalRevenue.toLocaleString('id-ID')}
-                        </strong>
+                      <div className="px-2 py-0.5 rounded-md bg-indigo-600 text-white font-mono font-bold text-[11px] shrink-0">
+                        {item.totalQty}x
                       </div>
                     </div>
-                    <div className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-mono font-extrabold text-xs shrink-0 shadow-2xs">
-                      {item.totalQty} unit
-                    </div>
-                  </div>
 
-                  <div className="pt-2 border-t border-slate-200/70 dark:border-slate-800 flex items-center justify-between text-[10px] font-semibold">
-                    <div className="flex items-center gap-2">
-                      <span className="text-emerald-600 dark:text-emerald-400">
-                        ✓ Lunas: <strong className="font-mono">{item.paidQty}</strong>
-                      </span>
-                      <span className="text-amber-600 dark:text-amber-400">
-                        ⏳ Pending: <strong className="font-mono">{item.pendingQty}</strong>
-                      </span>
+                    <div className="pt-1.5 border-t border-slate-200/70 dark:border-slate-800 flex items-center justify-between text-[10px] font-semibold">
+                      <div className="flex items-center gap-2">
+                        <span className="text-emerald-600 dark:text-emerald-400">Lunas: {item.paidQty}</span>
+                        <span className="text-amber-600 dark:text-amber-400">Pending: {item.pendingQty}</span>
+                      </div>
+                      {item.inCatalog && item.stock !== undefined && (
+                        <span className="text-slate-500 dark:text-slate-400">Stok: {item.stock}</span>
+                      )}
                     </div>
-                    {item.inCatalog && item.stock !== undefined && (
-                      <span className="text-slate-500 dark:text-slate-400">
-                        Sisa Stok: <strong className="font-mono text-slate-800 dark:text-slate-200">{item.stock}</strong>
-                      </span>
-                    )}
                   </div>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="text-center py-3 text-xs text-slate-400">
-              Belum ada produk yang terjual / ter-PO.
-            </div>
-          )
+                ))}
+              </div>
+            ) : (
+              <div className="text-center py-2 text-xs text-slate-400">
+                Belum ada produk yang terjual / ter-PO.
+              </div>
+            )}
+          </div>
         )}
       </div>
 
-      {/* Clean Admin Sub-Navigation Menu Bar */}
-      <div className="flex items-center gap-1.5 p-1.5 bg-slate-200 dark:bg-slate-800/90 border border-slate-300 dark:border-slate-700 rounded-2xl text-xs font-bold overflow-x-auto scrollbar-none shadow-xs sticky top-16 z-20 backdrop-blur-md">
+      {/* Symmetrical Proportional Admin Navigation Menu (3x2 on mobile, 6 equal tabs on desktop) */}
+      <div className="grid grid-cols-3 sm:grid-cols-6 gap-1 p-1 bg-slate-200/80 dark:bg-slate-800/95 border border-slate-300/80 dark:border-slate-700 rounded-xl text-[11px] font-bold shadow-xs sticky top-16 z-20 backdrop-blur-md">
         <button
           type="button"
           onClick={() => setAdminTab('payment')}
-          className={`px-4 py-2.5 rounded-xl transition-all flex items-center gap-2 whitespace-nowrap cursor-pointer ${
+          className={`px-2 py-2 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
             adminTab === 'payment'
-              ? 'bg-white dark:bg-slate-700 text-emerald-700 dark:text-emerald-300 shadow-sm font-extrabold border border-slate-200 dark:border-slate-600'
+              ? 'bg-white dark:bg-slate-700 text-emerald-700 dark:text-emerald-300 shadow-xs font-extrabold'
               : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-white/40 dark:hover:bg-slate-700/50'
           }`}
         >
-          <BadgeCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-          <span>1. Verifikasi</span>
+          <BadgeCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          <span className="truncate">Verifikasi</span>
         </button>
 
         <button
           type="button"
           onClick={() => setAdminTab('shipping')}
-          className={`px-4 py-2.5 rounded-xl transition-all flex items-center gap-2 whitespace-nowrap cursor-pointer ${
+          className={`px-2 py-2 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
             adminTab === 'shipping'
-              ? 'bg-white dark:bg-slate-700 text-blue-700 dark:text-blue-300 shadow-sm font-extrabold border border-slate-200 dark:border-slate-600'
+              ? 'bg-white dark:bg-slate-700 text-blue-700 dark:text-blue-300 shadow-xs font-extrabold'
               : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-white/40 dark:hover:bg-slate-700/50'
           }`}
         >
-          <Truck className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-          <span>2. Pengiriman</span>
+          <Truck className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+          <span className="truncate">Pengiriman</span>
         </button>
 
         <button
           type="button"
           onClick={() => setAdminTab('products')}
-          className={`px-4 py-2.5 rounded-xl transition-all flex items-center gap-2 whitespace-nowrap cursor-pointer ${
+          className={`px-2 py-2 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
             adminTab === 'products'
-              ? 'bg-white dark:bg-slate-700 text-amber-700 dark:text-amber-300 shadow-sm font-extrabold border border-slate-200 dark:border-slate-600'
+              ? 'bg-white dark:bg-slate-700 text-amber-700 dark:text-amber-300 shadow-xs font-extrabold'
               : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-white/40 dark:hover:bg-slate-700/50'
           }`}
         >
-          <Boxes className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-          <span>3. Produk, Stok</span>
+          <Boxes className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+          <span className="truncate">Produk</span>
         </button>
 
         <button
           type="button"
           onClick={() => setAdminTab('expenses')}
-          className={`px-4 py-2.5 rounded-xl transition-all flex items-center gap-2 whitespace-nowrap cursor-pointer ${
+          className={`px-2 py-2 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
             adminTab === 'expenses'
-              ? 'bg-white dark:bg-slate-700 text-rose-700 dark:text-rose-300 shadow-sm font-extrabold border border-slate-200 dark:border-slate-600'
+              ? 'bg-white dark:bg-slate-700 text-rose-700 dark:text-rose-300 shadow-xs font-extrabold'
               : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-white/40 dark:hover:bg-slate-700/50'
           }`}
         >
-          <Receipt className="w-4 h-4 text-rose-600 dark:text-rose-400" />
-          <span>4. Operasional</span>
-          {expenses.length > 0 && (
-            <span className="px-1.5 py-0.5 text-[10px] font-mono rounded-full bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300 border border-rose-200 dark:border-rose-900">
-              {expenses.length}
-            </span>
-          )}
+          <Receipt className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
+          <span className="truncate">Operasional</span>
         </button>
 
         <button
           type="button"
           onClick={() => setAdminTab('database')}
-          className={`px-4 py-2.5 rounded-xl transition-all flex items-center gap-2 whitespace-nowrap cursor-pointer ${
+          className={`px-2 py-2 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
             adminTab === 'database'
-              ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-300 shadow-sm font-extrabold border border-slate-200 dark:border-slate-600'
+              ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-300 shadow-xs font-extrabold'
               : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-white/40 dark:hover:bg-slate-700/50'
           }`}
         >
-          <Database className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-          <span>5. Backup</span>
+          <Database className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+          <span className="truncate">Backup</span>
         </button>
 
         <button
           type="button"
           onClick={() => setAdminTab('sheets')}
-          className={`px-4 py-2.5 rounded-xl transition-all flex items-center gap-2 whitespace-nowrap cursor-pointer ${
+          className={`px-2 py-2 rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
             adminTab === 'sheets'
-              ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-300 shadow-sm font-extrabold border border-slate-200 dark:border-slate-600'
+              ? 'bg-white dark:bg-slate-700 text-indigo-700 dark:text-indigo-300 shadow-xs font-extrabold'
               : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-white/40 dark:hover:bg-slate-700/50'
           }`}
         >
-          <FileSpreadsheet className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-          <span>6. Google Sheets</span>
+          <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+          <span className="truncate">Sheets</span>
         </button>
       </div>
 
-      {/* TAB 1: VERIFIKASI PEMBAYARAN */}
+      {/* TAB 1: VERIFIKASI PEMBAYARAN (MINIMALIST) */}
       {adminTab === 'payment' && (
-        <div className="gradient-border-box bg-white dark:bg-slate-800 p-5 sm:p-6 shadow-sm space-y-5 animate-in fade-in duration-150">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-700 gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-emerald-100 dark:bg-emerald-950/80 text-emerald-600 dark:text-emerald-400 flex items-center justify-center font-bold shrink-0">
-              <BadgeCheck className="w-5 h-5" />
-            </div>
-            <div>
-              <h2 className="font-bold text-sm sm:text-base text-slate-900 dark:text-white flex items-center gap-2">
-                Verifikasi Pembayaran &amp; Tandai Lunas
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Cek transaksi berdasarkan No PO, Nama Pemesan, dan Nomor HP
-              </p>
-            </div>
-          </div>
-
-          {/* Quick Status Filter Tabs & Bulk Clear Button */}
-          <div className="flex items-center gap-2 flex-wrap self-start sm:self-auto">
-            {onFixDuplicatePONumbers && orders.length > 1 && (
-              <button
-                type="button"
-                onClick={onFixDuplicatePONumbers}
-                className="px-2.5 py-1 text-xs font-semibold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 rounded-lg border border-indigo-200 dark:border-indigo-800 inline-flex items-center gap-1 cursor-pointer"
-                title="Urutkan kembali seluruh Nomor PO dari 001 sampai N secara berurutan"
-              >
-                <RefreshCw className="w-3.5 h-3.5" />
-                <span>Urutkan No. PO</span>
-              </button>
-            )}
-
-            {onClearAllOrders && orders.length > 0 && (
-              <button
-                type="button"
-                onClick={() => setConfirmClearAllOrders(true)}
-                className="px-2.5 py-1 text-xs font-semibold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 rounded-lg border border-rose-200 dark:border-rose-800 inline-flex items-center gap-1 cursor-pointer"
-                title="Hapus seluruh data riwayat PO dari Cloud"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>Hapus Semua Data</span>
-              </button>
-            )}
-
-            <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl text-xs font-semibold border border-slate-200 dark:border-slate-700">
-              <button
-                type="button"
-                onClick={() => setStatusFilter('ALL')}
-                className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
-                  statusFilter === 'ALL'
-                    ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs font-bold border border-slate-200 dark:border-slate-600'
-                    : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-                }`}
-              >
-                Semua ({orders.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setStatusFilter('PENDING')}
-                className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
-                  statusFilter === 'PENDING'
-                    ? 'bg-amber-500 text-white font-bold shadow-2xs'
-                    : 'text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40'
-                }`}
-              >
-                Belum Lunas ({pendingOrdersCount})
-              </button>
-              <button
-                type="button"
-                onClick={() => setStatusFilter('PAID')}
-                className={`px-2.5 py-1 rounded-lg transition-all cursor-pointer ${
-                  statusFilter === 'PAID'
-                    ? 'bg-emerald-600 text-white font-bold shadow-2xs'
-                    : 'text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
-                }`}
-              >
-                Lunas ({paidOrdersCount})
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setStatusFilter('DUPLICATE_NAME_ADDRESS');
-                  setPayPage(1);
-                }}
-                className={`px-2.5 py-1 rounded-lg transition-all flex items-center gap-1 cursor-pointer ${
-                  statusFilter === 'DUPLICATE_NAME_ADDRESS'
-                    ? 'bg-rose-600 text-white font-bold shadow-2xs'
-                    : duplicateNameAddressInfo.totalDuplicateOrders > 0
-                    ? 'text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 dark:hover:bg-rose-900 border border-rose-300 dark:border-rose-700'
-                    : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
-                }`}
-                title="Tampilkan pesanan dengan Nama & Alamat yang sama (Double)"
-              >
-                <Users className="w-3.5 h-3.5" />
-                <span>Nama &amp; Alamat Double ({duplicateNameAddressInfo.totalDuplicateOrders})</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setStatusFilter('SEARCH_ONLY')}
-                className={`px-2.5 py-1 rounded-lg transition-all flex items-center gap-1 cursor-pointer ${
-                  statusFilter === 'SEARCH_ONLY'
-                    ? 'bg-indigo-600 text-white font-bold shadow-2xs'
-                    : 'text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40'
-                }`}
-                title="Mode Cari: Hanya menampilkan pesanan yang dicari pada kolom pencarian"
-              >
-                <Search className="w-3.5 h-3.5" />
-                <span>Mode Cari</span>
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Peringatan Otomatis jika Ada Nomor PO yang Double / Ganda */}
-        {duplicatePOInfo.duplicateList.length > 0 && (
-          <div className="p-3.5 bg-amber-50 dark:bg-amber-950/40 rounded-xl border border-amber-300 dark:border-amber-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-start gap-2.5 text-xs">
-              <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-              <div>
-                <div className="font-extrabold text-amber-900 dark:text-amber-200">
-                  Terdeteksi {duplicatePOInfo.duplicateList.length} Nomor PO Ganda (Double):{' '}
-                  <span className="font-mono underline">
-                    {duplicatePOInfo.duplicateList.join(', ')}
-                  </span>
-                </div>
-                <p className="text-[11px] text-amber-800/90 dark:text-amber-300/90 mt-0.5">
-                  Anda dapat merapikan nomor PO yang ganda secara otomatis (urutan lama tetap, urutan baru diberi nomor PO berikutnya) atau klik tombol <strong>Edit</strong> pada pesanan terkait.
-                </p>
+        <div className="bg-white dark:bg-slate-800/95 rounded-2xl border border-slate-200 dark:border-slate-700/80 p-4 sm:p-5 shadow-xs space-y-3.5 animate-in fade-in duration-150">
+          {/* Compact Header: Row 1 (Title + Opsi), Row 2 (Search + Filters) */}
+          <div className="space-y-2.5 pb-3 border-b border-slate-100 dark:border-slate-700/70">
+            {/* Row 1: Title + Single Unified Opsi Dropdown */}
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <BadgeCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <h2 className="font-bold text-sm text-slate-900 dark:text-white truncate">
+                  Verifikasi Pembayaran
+                </h2>
+                <span className="text-[11px] font-mono text-slate-400 shrink-0">
+                  ({filteredOrders.length}/{orders.length})
+                </span>
               </div>
-            </div>
 
-            <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
-              <button
-                type="button"
-                onClick={() => {
-                  setSearchPO(duplicatePOInfo.duplicateList[0] || '');
-                  setStatusFilter('ALL');
-                }}
-                className="px-3 py-1.5 text-xs font-bold text-amber-900 dark:text-amber-200 bg-amber-100 dark:bg-amber-900/70 hover:bg-amber-200 rounded-xl border border-amber-300 dark:border-amber-700 cursor-pointer"
-              >
-                Lihat yang Double
-              </button>
-              {onFixDuplicatePONumbers && (
+              {/* Unified Opsi Dropdown (always stays inside card padding) */}
+              <div className="relative shrink-0">
                 <button
                   type="button"
-                  onClick={onFixDuplicatePONumbers}
-                  className="px-3.5 py-1.5 text-xs font-extrabold text-white bg-amber-600 hover:bg-amber-700 rounded-xl shadow-xs inline-flex items-center gap-1.5 cursor-pointer"
+                  onClick={() => setShowVerifyToolsMenu((v) => !v)}
+                  className="px-2.5 py-1 text-[11px] font-semibold text-slate-600 dark:text-slate-300 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-lg border border-slate-200 dark:border-slate-700 inline-flex items-center gap-1 cursor-pointer"
+                  title="Opsi lanjutan verifikasi"
                 >
-                  <RefreshCw className="w-3.5 h-3.5" />
-                  <span>Perbaiki Otomatis Nomor Ganda</span>
+                  <Sliders className="w-3.5 h-3.5" />
+                  <span>Opsi</span>
+                  <ChevronDown className="w-3 h-3 opacity-60" />
                 </button>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Peringatan Otomatis jika Ada Nama & Alamat yang Double / Ganda */}
-        {duplicateNameAddressInfo.totalDuplicateOrders > 0 && (
-          <div className="p-3.5 bg-rose-50 dark:bg-rose-950/40 rounded-xl border border-rose-300 dark:border-rose-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-in fade-in duration-200">
-            <div className="flex items-start gap-2.5 text-xs">
-              <div className="w-8 h-8 rounded-lg bg-rose-100 dark:bg-rose-900/80 text-rose-600 dark:text-rose-300 flex items-center justify-center shrink-0 mt-0.5">
-                <AlertOctagon className="w-4 h-4" />
+                {showVerifyToolsMenu && (
+                  <>
+                    <div
+                      className="fixed inset-0 z-30"
+                      onClick={() => setShowVerifyToolsMenu(false)}
+                    />
+                    <div className="absolute right-0 mt-1.5 w-48 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-xl shadow-lg p-1 z-40 text-xs">
+                      {filteredOrders.length > 0 && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              exportToExcel(filteredOrders, 'Pesanan_Terfilter.xlsx');
+                              setShowVerifyToolsMenu(false);
+                            }}
+                            className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center gap-2 cursor-pointer"
+                          >
+                            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                            <span>Export Hasil Excel</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              exportToPDF(filteredOrders, 'Pesanan_Terfilter.pdf');
+                              setShowVerifyToolsMenu(false);
+                            }}
+                            className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 flex items-center gap-2 cursor-pointer"
+                          >
+                            <FileText className="w-3.5 h-3.5 text-rose-500" />
+                            <span>Export Hasil PDF</span>
+                          </button>
+                        </>
+                      )}
+                      {onFixDuplicatePONumbers && orders.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowVerifyToolsMenu(false);
+                            onFixDuplicatePONumbers();
+                          }}
+                          className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-700 text-indigo-700 dark:text-indigo-300 flex items-center gap-2 cursor-pointer"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>Urutkan No. PO</span>
+                        </button>
+                      )}
+                      {onClearAllOrders && orders.length > 0 && (
+                        <>
+                          <div className="my-1 border-t border-slate-100 dark:border-slate-700" />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowVerifyToolsMenu(false);
+                              setConfirmClearAllOrders(true);
+                            }}
+                            className="w-full text-left px-2.5 py-2 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center gap-2 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Hapus Semua Data</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </>
+                )}
               </div>
-              <div>
-                <div className="font-extrabold text-rose-900 dark:text-rose-200 flex items-center gap-1.5 flex-wrap">
-                  <span>Terdeteksi {duplicateNameAddressInfo.totalDuplicateOrders} Pesanan ({duplicateNameAddressInfo.groups.length} Pemesan) dengan Nama &amp; Alamat Ganda (Double)</span>
-                  <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-rose-200 dark:bg-rose-800 text-rose-800 dark:text-rose-100">
-                    Perlu Dicek
-                  </span>
-                </div>
-                <p className="text-[11px] text-rose-800/90 dark:text-rose-300/90 mt-1 leading-relaxed">
-                  Ditemukan beberapa pesanan dengan nama pemesan &amp; alamat pengiriman yang sama persis. Anda dapat memverifikasi, mengubah data melalui tombol <strong>Edit</strong>, atau menghapus jika terjadi penginputan ganda oleh pembeli.
-                </p>
-                <div className="flex items-center gap-1.5 mt-2 flex-wrap text-[11px]">
-                  <span className="font-semibold text-rose-950 dark:text-rose-200">Daftar Pemesan Double:</span>
-                  {duplicateNameAddressInfo.groups.slice(0, 4).map((grp, gIdx) => (
-                    <span
-                      key={gIdx}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 font-mono text-[10px]"
-                    >
-                      <strong>{grp.customerName}</strong> ({grp.orders.map((o) => o.poNumber).join(', ')})
-                    </span>
-                  ))}
-                  {duplicateNameAddressInfo.groups.length > 4 && (
-                    <span className="text-[10px] text-rose-700 dark:text-rose-400 font-medium">
-                      +{duplicateNameAddressInfo.groups.length - 4} lainnya
-                    </span>
-                  )}
-                </div>
-              </div>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
-              <button
-                type="button"
-                onClick={() => {
-                  setStatusFilter('DUPLICATE_NAME_ADDRESS');
-                  setPayPage(1);
-                }}
-                className={`px-3.5 py-1.5 text-xs font-bold rounded-xl border transition-all cursor-pointer shadow-xs inline-flex items-center gap-1.5 ${
-                  statusFilter === 'DUPLICATE_NAME_ADDRESS'
-                    ? 'bg-rose-700 text-white border-rose-800 ring-2 ring-rose-400/50'
-                    : 'bg-rose-100 hover:bg-rose-200 text-rose-900 dark:bg-rose-900/60 dark:hover:bg-rose-900 dark:text-rose-100 border-rose-300 dark:border-rose-700'
-                }`}
-              >
-                <Users className="w-3.5 h-3.5" />
-                <span>{statusFilter === 'DUPLICATE_NAME_ADDRESS' ? 'Sedang Difilter' : 'Filter Data Double'}</span>
-              </button>
-              {statusFilter === 'DUPLICATE_NAME_ADDRESS' && (
+            {/* Row 2: Unified Search + Segmented Filters */}
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 min-w-0">
+              {/* Unified Smart Search */}
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchPO}
+                  onChange={(e) => {
+                    setSearchPO(e.target.value);
+                    setPayPage(1);
+                  }}
+                  placeholder="Cari No. PO, Nama, atau No. HP..."
+                  className="w-full pl-8 pr-7 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg text-xs focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 focus:outline-none text-slate-900 dark:text-white placeholder:text-slate-400"
+                />
+                {searchPO && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchPO('');
+                      setPayPage(1);
+                    }}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                    title="Hapus pencarian"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              {/* Compact Segmented Filter */}
+              <div className="flex items-center gap-0.5 bg-slate-100 dark:bg-slate-900 p-0.5 rounded-lg text-[11px] font-semibold border border-slate-200 dark:border-slate-700 overflow-x-auto max-w-full shrink-0">
                 <button
                   type="button"
                   onClick={() => {
                     setStatusFilter('ALL');
                     setPayPage(1);
                   }}
-                  className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-xl border border-slate-300 dark:border-slate-700 cursor-pointer"
+                  className={`px-2.5 py-1 rounded-md transition-all cursor-pointer whitespace-nowrap ${
+                    statusFilter === 'ALL'
+                      ? 'bg-white dark:bg-slate-700 text-slate-900 dark:text-white shadow-2xs'
+                      : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+                  }`}
                 >
-                  Tampilkan Semua
+                  Semua <span className="opacity-60 font-mono">{orders.length}</span>
                 </button>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* 3 Search Input Fields: No PO, Nama Pemesan, Nomor HP */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              🔍 Cek No. PO
-            </label>
-            <div className="relative">
-              <input
-                type="text"
-                value={searchPO}
-                onChange={(e) => setSearchPO(e.target.value)}
-                placeholder="Contoh: PO-202610-001"
-                className="w-full pl-8 pr-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none font-mono text-slate-900 dark:text-white"
-              />
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
-              {searchPO && (
                 <button
                   type="button"
-                  onClick={() => setSearchPO('')}
-                  className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600"
+                  onClick={() => {
+                    setStatusFilter('PENDING');
+                    setPayPage(1);
+                  }}
+                  className={`px-2.5 py-1 rounded-md transition-all cursor-pointer whitespace-nowrap ${
+                    statusFilter === 'PENDING'
+                      ? 'bg-amber-500 text-white shadow-2xs'
+                      : 'text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/40'
+                  }`}
                 >
-                  <X className="w-3.5 h-3.5" />
+                  Belum <span className="opacity-80 font-mono">{pendingOrdersCount}</span>
                 </button>
-              )}
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              👤 Cek Nama Pemesan
-            </label>
-            <div className="relative">
-              <input
-                type="text"
-                value={searchName}
-                onChange={(e) => setSearchName(e.target.value)}
-                placeholder="Contoh: Edi Purnomo"
-                className="w-full pl-8 pr-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none text-slate-900 dark:text-white"
-              />
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
-              {searchName && (
                 <button
                   type="button"
-                  onClick={() => setSearchName('')}
-                  className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600"
+                  onClick={() => {
+                    setStatusFilter('PAID');
+                    setPayPage(1);
+                  }}
+                  className={`px-2.5 py-1 rounded-md transition-all cursor-pointer whitespace-nowrap ${
+                    statusFilter === 'PAID'
+                      ? 'bg-emerald-600 text-white shadow-2xs'
+                      : 'text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
+                  }`}
                 >
-                  <X className="w-3.5 h-3.5" />
+                  Lunas <span className="opacity-80 font-mono">{paidOrdersCount}</span>
                 </button>
-              )}
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              📱 Cek Nomor HP
-            </label>
-            <div className="relative">
-              <input
-                type="text"
-                value={searchPhone}
-                onChange={(e) => setSearchPhone(e.target.value)}
-                placeholder="Contoh: 081234567890"
-                className="w-full pl-8 pr-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs focus:ring-2 focus:ring-emerald-500 focus:outline-none font-mono text-slate-900 dark:text-white"
-              />
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
-              {searchPhone && (
+                {(duplicateNameAddressInfo.totalDuplicateOrders > 0 || statusFilter === 'DUPLICATE_NAME_ADDRESS') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStatusFilter('DUPLICATE_NAME_ADDRESS');
+                      setPayPage(1);
+                    }}
+                    className={`px-2.5 py-1 rounded-md transition-all cursor-pointer whitespace-nowrap ${
+                      statusFilter === 'DUPLICATE_NAME_ADDRESS'
+                        ? 'bg-rose-600 text-white shadow-2xs'
+                        : 'text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40'
+                    }`}
+                    title="Tampilkan pesanan dengan Nama & Alamat ganda"
+                  >
+                    Double <span className="font-mono">{duplicateNameAddressInfo.totalDuplicateOrders}</span>
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => setSearchPhone('')}
-                  className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600"
+                  onClick={() => {
+                    setStatusFilter('SEARCH_ONLY');
+                    setPayPage(1);
+                  }}
+                  className={`px-2.5 py-1 rounded-md transition-all cursor-pointer whitespace-nowrap inline-flex items-center gap-1 ${
+                    statusFilter === 'SEARCH_ONLY'
+                      ? 'bg-indigo-600 text-white shadow-2xs'
+                      : 'text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/40'
+                  }`}
+                  title="Mode Cari: Hanya tampilkan pesanan yang dicari"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <Search className="w-3 h-3" />
+                  <span>Cari</span>
                 </button>
-              )}
+              </div>
             </div>
           </div>
-        </div>
 
-        {searchFilterActive && (
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between text-xs text-slate-500 pt-1 border-t border-slate-100 dark:border-slate-750 gap-2">
-            <span>
-              Menampilkan <strong className="text-slate-900 dark:text-white font-mono">{filteredOrders.length}</strong> dari {orders.length} pesanan
-              {statusFilter === 'DUPLICATE_NAME_ADDRESS' && (
-                <span className="ml-2 px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-200 font-bold text-[11px] border border-rose-300 dark:border-rose-800">
-                  Filter Nama &amp; Alamat Double
+          {/* Slim Alerts: Duplicate PO Number & Duplicate Name/Address */}
+          {duplicatePOInfo.duplicateList.length > 0 && (
+            <div className="px-3 py-2 bg-amber-50 dark:bg-amber-950/40 rounded-lg border border-amber-200 dark:border-amber-800/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <span className="text-amber-900 dark:text-amber-200 truncate">
+                  <strong>{duplicatePOInfo.duplicateList.length} No. PO ganda:</strong>{' '}
+                  <span className="font-mono">{duplicatePOInfo.duplicateList.join(', ')}</span>
                 </span>
-              )}
-            </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchPO(duplicatePOInfo.duplicateList[0] || '');
+                    setStatusFilter('ALL');
+                    setPayPage(1);
+                  }}
+                  className="px-2 py-1 text-[11px] font-semibold text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/60 rounded-md cursor-pointer"
+                >
+                  Lihat
+                </button>
+                {onFixDuplicatePONumbers && (
+                  <button
+                    type="button"
+                    onClick={onFixDuplicatePONumbers}
+                    className="px-2.5 py-1 text-[11px] font-bold text-white bg-amber-600 hover:bg-amber-700 rounded-md cursor-pointer"
+                  >
+                    Perbaiki
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
-            <div className="flex items-center gap-2 flex-wrap">
+          {duplicateNameAddressInfo.totalDuplicateOrders > 0 && (
+            <div className="px-3 py-2 bg-rose-50 dark:bg-rose-950/40 rounded-lg border border-rose-200 dark:border-rose-800/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <Users className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
+                <span className="text-rose-900 dark:text-rose-200 truncate">
+                  <strong>{duplicateNameAddressInfo.totalDuplicateOrders} pesanan</strong> ({duplicateNameAddressInfo.groups.length} pemesan) terdeteksi nama &amp; alamat sama.
+                </span>
+              </div>
               <button
                 type="button"
-                onClick={() => exportToExcel(filteredOrders, 'Pesanan_Terfilter.xlsx')}
-                className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-800 flex items-center gap-1 cursor-pointer hover:bg-emerald-100 transition-colors"
-                title="Ekspor hasil pencarian/filter ini ke Excel"
+                onClick={() => {
+                  setStatusFilter(statusFilter === 'DUPLICATE_NAME_ADDRESS' ? 'ALL' : 'DUPLICATE_NAME_ADDRESS');
+                  setPayPage(1);
+                }}
+                className="px-2.5 py-1 text-[11px] font-bold rounded-md bg-rose-600 hover:bg-rose-700 text-white cursor-pointer shrink-0"
               >
-                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Export Filter Excel</span>
+                {statusFilter === 'DUPLICATE_NAME_ADDRESS' ? 'Tampilkan Semua' : 'Filter Double'}
               </button>
+            </div>
+          )}
 
-              <button
-                type="button"
-                onClick={() => exportToPDF(filteredOrders, 'Pesanan_Terfilter.pdf')}
-                className="text-[11px] font-bold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 px-2.5 py-1 rounded-lg border border-rose-200 dark:border-rose-800 flex items-center gap-1 cursor-pointer hover:bg-rose-100 transition-colors"
-                title="Ekspor hasil pencarian/filter ini ke PDF"
-              >
-                <FileText className="w-3.5 h-3.5 text-rose-600" />
-                <span>Export Filter PDF</span>
-              </button>
-
+          {/* Active Search Filter Chip (only when query typed) */}
+          {searchPO.trim() && (
+            <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400 px-0.5">
+              <span>
+                Hasil untuk <strong className="text-slate-800 dark:text-slate-200">&quot;{searchPO.trim()}&quot;</strong>: <strong className="font-mono text-slate-900 dark:text-white">{filteredOrders.length}</strong> pesanan
+              </span>
               <button
                 type="button"
                 onClick={() => {
                   setSearchPO('');
-                  setSearchName('');
-                  setSearchPhone('');
                   setStatusFilter('ALL');
+                  setPayPage(1);
                 }}
-                className="text-[11px] font-semibold text-rose-600 hover:text-rose-700 dark:text-rose-400 flex items-center gap-1 cursor-pointer ml-1"
+                className="font-semibold text-rose-600 dark:text-rose-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
               >
                 <X className="w-3 h-3" />
-                Reset Filter
+                Reset
               </button>
             </div>
-          </div>
-        )}
+          )}
 
-        {/* Orders List / Cards */}
-        <div className="space-y-3">
-          {statusFilter === 'SEARCH_ONLY' && !(searchPO.trim() || searchName.trim() || searchPhone.trim()) ? (
-            <div className="py-10 text-center text-slate-500 text-xs bg-slate-50 dark:bg-slate-900/50 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-8 space-y-3">
-              <div className="w-12 h-12 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mx-auto">
-                <Search className="w-6 h-6" />
-              </div>
-              <div className="space-y-1">
-                <p className="font-bold text-sm text-slate-800 dark:text-slate-200">
-                  Mode Cari Aktif
+          {/* Orders List (Clean Compact Rows) */}
+          <div className="divide-y divide-slate-100 dark:divide-slate-700/70 border border-slate-200 dark:border-slate-700/80 rounded-xl overflow-hidden bg-white dark:bg-slate-900/40">
+            {statusFilter === 'SEARCH_ONLY' && !searchPO.trim() ? (
+              <div className="py-8 px-4 text-center space-y-2">
+                <Search className="w-5 h-5 text-slate-300 dark:text-slate-600 mx-auto" />
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Ketik No. PO, Nama, atau No. HP di kolom pencarian di atas.
                 </p>
-                <p className="text-xs text-slate-500 max-w-sm mx-auto">
-                  Silakan ketik No PO, Nama Pemesan, atau Nomor HP pada kolom pencarian di atas untuk menampilkan data pesanan yang Anda cari.
+                {orders.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStatusFilter('ALL');
+                      setPayPage(1);
+                    }}
+                    className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                  >
+                    Atau tampilkan semua ({orders.length} pesanan)
+                  </button>
+                )}
+              </div>
+            ) : filteredOrders.length === 0 ? (
+              <div className="py-8 px-4 text-center space-y-1">
+                <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Tidak ada pesanan yang sesuai
+                </p>
+                <p className="text-[11px] text-slate-400">
+                  Coba ubah filter atau kata kunci pencarian.
                 </p>
               </div>
-            </div>
-          ) : filteredOrders.length === 0 ? (
-            <div className="py-8 text-center text-slate-500 text-xs bg-slate-50 dark:bg-slate-900/50 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-4">
-              <Search className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto mb-2" />
-              <p className="font-semibold text-slate-700 dark:text-slate-300">Tidak ada pesanan yang sesuai</p>
-              <p className="text-[11px] text-slate-400 mt-1">Coba sesuaikan kata kunci pencarian No PO, Nama Pemesan, atau Nomor HP.</p>
-            </div>
-          ) : (
-            paginatedOrders.map((order) => {
-              const isPaid = order.paymentStatus === 'PAID';
-              let dateStr = '-';
-              try {
-                if (order.createdAt) {
-                  const d = new Date(order.createdAt);
-                  if (!isNaN(d.getTime())) {
-                    dateStr = new Intl.DateTimeFormat('id-ID', {
-                      day: 'numeric',
-                      month: 'short',
-                      year: 'numeric',
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    }).format(d);
+            ) : (
+              paginatedOrders.map((order) => {
+                const isPaid = order.paymentStatus === 'PAID';
+                let dateStr = '-';
+                try {
+                  if (order.createdAt) {
+                    const d = new Date(order.createdAt);
+                    if (!isNaN(d.getTime())) {
+                      dateStr = new Intl.DateTimeFormat('id-ID', {
+                        day: 'numeric',
+                        month: 'short',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      }).format(d);
+                    }
                   }
+                } catch {
+                  dateStr = '-';
                 }
-              } catch {
-                dateStr = '-';
-              }
 
-              let paidDateStr = null;
-              try {
-                if (order.paidAt) {
-                  const d = new Date(order.paidAt);
-                  if (!isNaN(d.getTime())) {
-                    paidDateStr = new Intl.DateTimeFormat('id-ID', {
-                      day: 'numeric',
-                      month: 'short',
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    }).format(d);
-                  }
-                }
-              } catch {
-                paidDateStr = null;
-              }
+                const items = Array.isArray(order.items) ? order.items : [];
+                const itemsSummary =
+                  items.length > 0
+                    ? items.map((i) => `${i.name || 'Barang'} (${i.quantity || 1}x)`).join(', ')
+                    : 'Rincian pesanan';
 
-              const items = Array.isArray(order.items) ? order.items : [];
+                const basePrice =
+                  order.totalPrice ??
+                  items.reduce((acc, it) => acc + (it.subtotal || 100 * (it.quantity || 1)), 0);
+                const poDigits = parseInt((order.poNumber || '001').replace(/\D/g, '').slice(-3) || '1', 10);
+                const finalSum = basePrice + poDigits;
 
-              const conflictInfo = duplicateNameAddressInfo.duplicateConflictMap.get(order.id);
+                const conflictInfo = duplicateNameAddressInfo.duplicateConflictMap.get(order.id);
+                const isDupPO = duplicatePOInfo.duplicateSet.has((order.poNumber || '').trim().toUpperCase());
 
-              return (
-                <div
-                  key={order.id}
-                  className={`p-4 rounded-xl border transition-all ${
-                    conflictInfo
-                      ? 'border-rose-300 dark:border-rose-800 bg-rose-50/30 dark:bg-rose-950/20 shadow-2xs'
-                      : isPaid
-                      ? 'bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-300 dark:border-emerald-800'
-                      : 'bg-white dark:bg-slate-900/80 border-slate-200 dark:border-slate-700/80 shadow-2xs'
-                  }`}
-                >
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="space-y-1.5">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-mono font-extrabold text-indigo-600 dark:text-indigo-400 text-sm">
-                          {order.poNumber}
-                        </span>
-                        {duplicatePOInfo.duplicateSet.has((order.poNumber || '').trim().toUpperCase()) && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300 border border-rose-300 dark:border-rose-800">
-                            <AlertTriangle className="w-3 h-3 text-rose-600" />
-                            NO. PO DOUBLE
+                return (
+                  <div
+                    key={order.id}
+                    className={`px-3.5 py-2.5 transition-colors ${
+                      conflictInfo || isDupPO
+                        ? 'bg-rose-50/40 dark:bg-rose-950/20'
+                        : isPaid
+                        ? 'bg-emerald-50/25 dark:bg-emerald-950/10 hover:bg-emerald-50/50 dark:hover:bg-emerald-950/20'
+                        : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/50'
+                    }`}
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      {/* Left: PO + Status + Customer + Items */}
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono font-bold text-xs text-indigo-600 dark:text-indigo-400">
+                            {order.poNumber}
                           </span>
-                        )}
+                          <span
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                              isPaid
+                                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/80 dark:text-emerald-300'
+                                : 'bg-amber-100 text-amber-700 dark:bg-amber-950/80 dark:text-amber-300'
+                            }`}
+                          >
+                            <span
+                              className={`w-1.5 h-1.5 rounded-full ${
+                                isPaid ? 'bg-emerald-500' : 'bg-amber-500'
+                              }`}
+                            />
+                            {isPaid ? 'Lunas' : 'Belum'}
+                          </span>
+                          {isDupPO && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300">
+                              PO Double
+                            </span>
+                          )}
+                          {conflictInfo && (
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300">
+                              Double
+                            </span>
+                          )}
+                          <span className="text-[10px] text-slate-400 font-mono">
+                            {dateStr}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-200 flex-wrap">
+                          <span className="font-semibold text-slate-900 dark:text-white truncate max-w-[180px]">
+                            {order.customerName || 'Pembeli'}
+                          </span>
+                          <span className="text-slate-300 dark:text-slate-600">·</span>
+                          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                            {order.customerPhone || '-'}
+                          </span>
+                          <span className="text-slate-300 dark:text-slate-600 hidden sm:inline">·</span>
+                          <span
+                            className="text-[11px] text-slate-500 dark:text-slate-400 truncate max-w-full sm:max-w-[260px]"
+                            title={itemsSummary}
+                          >
+                            {itemsSummary}
+                          </span>
+                        </div>
+
                         {conflictInfo && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300 border border-rose-300 dark:border-rose-800 animate-pulse">
-                            <Users className="w-3 h-3 text-rose-600 dark:text-rose-400" />
-                            NAMA &amp; ALAMAT DOUBLE
-                          </span>
-                        )}
-                        
-                        {/* Payment Status Badge */}
-                        {isPaid ? (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
-                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                            LUNAS {paidDateStr && `(${paidDateStr})`}
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
-                            <Clock className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                            MENUNGGU PEMBAYARAN
-                          </span>
-                        )}
-
-                        <span className="text-[10px] text-slate-400 font-mono">
-                          {dateStr} WIB
-                        </span>
-                      </div>
-
-                      {/* Customer Info */}
-                      <div className="text-xs text-slate-800 dark:text-slate-200 font-medium flex items-center gap-2 flex-wrap">
-                        <span>👤 <strong className="text-slate-900 dark:text-white">{order.customerName || 'Pembeli'}</strong></span>
-                        <span className="text-slate-400">·</span>
-                        <span>📱 <span className="font-mono text-indigo-700 dark:text-indigo-300 font-bold">{order.customerPhone || '-'}</span></span>
-                      </div>
-                      <div className="text-[11px] text-slate-500 line-clamp-2">
-                        📍 {order.customerAddress || '-'}
-                      </div>
-
-                      {/* Conflict Alert Box if Duplicate Name & Address */}
-                      {conflictInfo && (
-                        <div className="p-2.5 bg-rose-50/90 dark:bg-rose-950/60 rounded-xl border border-rose-300 dark:border-rose-800 text-[11px] space-y-1.5 mt-1.5">
-                          <div className="flex items-center gap-1.5 font-bold text-rose-900 dark:text-rose-200">
-                            <AlertTriangle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
-                            <span>Peringatan: Nama &amp; Alamat Sama Persis dengan {conflictInfo.otherPOs.length} PO Lain!</span>
-                          </div>
-                          <div className="flex items-center gap-1.5 flex-wrap text-rose-800 dark:text-rose-300">
-                            <span className="text-slate-600 dark:text-slate-400 font-medium">Sama dengan PO:</span>
+                          <div className="flex items-center gap-1.5 flex-wrap pt-0.5 text-[10px] text-rose-600 dark:text-rose-400">
+                            <span>Sama dengan:</span>
                             {conflictInfo.otherOrders.map((otherOrd) => (
                               <button
                                 key={otherOrd.id}
@@ -2582,186 +2653,166 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                                   setStatusFilter('ALL');
                                   setPayPage(1);
                                 }}
-                                className="px-2 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-700 font-mono font-bold text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-900/60 cursor-pointer text-[10px] transition-colors"
-                                title="Klik untuk membuka & melihat PO ini"
+                                className="font-mono font-bold underline hover:text-rose-800 dark:hover:text-rose-200 cursor-pointer"
                               >
-                                {otherOrd.poNumber} ({otherOrd.paymentStatus === 'PAID' ? 'LUNAS' : 'BELUM LUNAS'})
+                                {otherOrd.poNumber}
                               </button>
                             ))}
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEditOrder(order)}
-                              className="ml-auto inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-600 text-white font-bold hover:bg-rose-700 cursor-pointer text-[10px] transition-all shadow-2xs"
-                              title="Benahi nama atau alamat pesanan ini"
-                            >
-                              <Edit2 className="w-2.5 h-2.5" />
-                              <span>Benahi Data PO Ini</span>
-                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Right: Transfer Total + Compact Action Buttons */}
+                      <div className="flex items-center justify-between sm:justify-end gap-2.5 shrink-0 pt-1 sm:pt-0 border-t sm:border-t-0 border-slate-100 dark:border-slate-800">
+                        <div className="text-left sm:text-right">
+                          <div className="font-mono font-bold text-xs text-emerald-600 dark:text-emerald-400">
+                            Rp {finalSum.toLocaleString('id-ID')}
+                          </div>
+                          <div className="font-mono text-[10px] text-slate-400 leading-none">
+                            +{poDigits.toString().padStart(3, '0')}
                           </div>
                         </div>
-                      )}
 
-                      {/* Items & Total */}
-                      <div className="text-xs text-slate-600 dark:text-slate-300 pt-1 flex items-center gap-2 flex-wrap">
-                        <span className="font-semibold text-slate-800 dark:text-slate-200">
-                          {items.length > 0 ? items.map((i) => `${i.name || 'Barang'} (${i.quantity || 1}x)`).join(', ') : 'Rincian pesanan'}
-                        </span>
-                        <span className="text-slate-400">|</span>
-                        <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                          Total: {(() => {
-                            const basePrice = order.totalPrice ?? items.reduce((acc, it) => acc + (it.subtotal || (100 * (it.quantity || 1))), 0);
-                            const poDigits = parseInt((order.poNumber || '001').replace(/\D/g, '').slice(-3) || '1', 10);
-                            const finalSum = basePrice + poDigits;
-                            return `${basePrice.toLocaleString('id-ID')} + ${poDigits.toString().padStart(3, '0')} = ${finalSum.toLocaleString('id-ID')}`;
-                          })()}
-                        </span>
+                        <div className="flex items-center gap-1">
+                          {/* Primary Status / WA Action */}
+                          {onUpdatePaymentStatus && !isPaid && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setConfirmPaidTargetStatus('PAID');
+                                setConfirmPaidOrder(order);
+                              }}
+                              className="h-7 px-2.5 text-[11px] font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors inline-flex items-center gap-1 cursor-pointer"
+                              title="Tandai LUNAS & Undang ke Grup WA"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Lunas</span>
+                            </button>
+                          )}
+
+                          {isPaid && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const link = formWA.paidGroupLink || 'https://chat.whatsapp.com/GrupPCBUtamaLunas';
+                                  openPaidWhatsAppInvite(order, link);
+                                }}
+                                className="h-7 px-2 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 hover:bg-emerald-100 dark:hover:bg-emerald-900 rounded-lg border border-emerald-200 dark:border-emerald-800 inline-flex items-center gap-1 cursor-pointer"
+                                title="Undang pembeli ke Grup WA LUNAS"
+                              >
+                                <MessageSquare className="w-3 h-3" />
+                                <span>WA</span>
+                              </button>
+                              {onUpdatePaymentStatus && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmPaidTargetStatus('PENDING');
+                                    setConfirmPaidOrder(order);
+                                  }}
+                                  className="w-7 h-7 rounded-lg text-slate-500 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/50 flex items-center justify-center transition-colors cursor-pointer"
+                                  title="Batalkan status Lunas"
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </>
+                          )}
+
+                          {/* Secondary Icon Actions */}
+                          <button
+                            type="button"
+                            onClick={() => setDetailCustomerOrder(order)}
+                            className="w-7 h-7 rounded-lg text-slate-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-950/50 flex items-center justify-center transition-colors cursor-pointer"
+                            title="Rincian Pemesan & Alamat"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditOrder(order)}
+                            className="w-7 h-7 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 flex items-center justify-center transition-colors cursor-pointer"
+                            title="Edit Pesanan"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setInvoiceOrder(order)}
+                            className="w-7 h-7 rounded-lg text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-700 flex items-center justify-center transition-colors cursor-pointer"
+                            title="Cetak Struk / Nota"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                          </button>
+
+                          {onDeleteOrder && (
+                            <button
+                              type="button"
+                              onClick={() => setOrderToDelete(order)}
+                              className="w-7 h-7 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center justify-center transition-colors cursor-pointer"
+                              title="Hapus Pesanan"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
-
-                    {/* Action Buttons: Rincian, Edit, Cetak Struk, Tandai Lunas, Undang WA & Hapus Data */}
-                    <div className="flex items-center gap-2 shrink-0 self-end sm:self-center flex-wrap">
-                      <button
-                        type="button"
-                        onClick={() => setDetailCustomerOrder(order)}
-                        className="px-2.5 py-1.5 text-xs font-bold text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/70 hover:bg-blue-100 dark:hover:bg-blue-900 rounded-xl transition-all border border-blue-200 dark:border-blue-800 inline-flex items-center gap-1 cursor-pointer shadow-2xs"
-                        title="Lihat Rincian Nama, Nomor HP, dan Alamat Pemesan"
-                      >
-                        <Eye className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                        <span>Rincian</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleOpenEditOrder(order)}
-                        className="px-2.5 py-1.5 text-xs font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/70 hover:bg-indigo-100 dark:hover:bg-indigo-900 rounded-xl transition-all border border-indigo-200 dark:border-indigo-800 inline-flex items-center gap-1 cursor-pointer shadow-2xs"
-                        title="Edit data pesanan ini (Nama, Nomor HP, Alamat, Barang, Harga, Status)"
-                      >
-                        <Edit2 className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
-                        <span>Edit</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setInvoiceOrder(order)}
-                        className="px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl transition-all border border-slate-300 dark:border-slate-700 inline-flex items-center gap-1 cursor-pointer"
-                        title="Lihat & cetak nota invoice pesanan"
-                      >
-                        <Printer className="w-3.5 h-3.5 text-slate-500" />
-                        <span>Cetak Struk</span>
-                      </button>
-
-                      {isPaid && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const link = formWA.paidGroupLink || 'https://chat.whatsapp.com/GrupPCBUtamaLunas';
-                            openPaidWhatsAppInvite(order, link);
-                          }}
-                          className="px-3 py-1.5 text-xs font-bold text-emerald-800 dark:text-emerald-200 bg-emerald-100 dark:bg-emerald-950/80 hover:bg-emerald-200 dark:hover:bg-emerald-900 rounded-xl transition-all border border-emerald-300 dark:border-emerald-800 inline-flex items-center gap-1.5 cursor-pointer shadow-2xs"
-                          title="Kirim pesan WhatsApp berisi tautan undangan Grup WA LUNAS ke pembeli ini"
-                        >
-                          <MessageSquare className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                          <span>Undang WA LUNAS</span>
-                        </button>
-                      )}
-
-                      {onUpdatePaymentStatus && (
-                        isPaid ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setConfirmPaidTargetStatus('PENDING');
-                              setConfirmPaidOrder(order);
-                            }}
-                            className="px-3 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-750 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl transition-all border border-slate-300 dark:border-slate-700 inline-flex items-center gap-1.5 cursor-pointer"
-                            title="Ubah kembali status ke belum lunas"
-                          >
-                            <RefreshCw className="w-3.5 h-3.5 text-slate-500" />
-                            <span>Batal Lunas</span>
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setConfirmPaidTargetStatus('PAID');
-                              setConfirmPaidOrder(order);
-                            }}
-                            className="px-4 py-2 text-xs font-extrabold text-white rounded-xl transition-all shadow-md active:scale-95 inline-flex items-center gap-1.5 cursor-pointer btn-gradient"
-                            title="Tandai LUNAS dan buka WhatsApp untuk mengundang ke Grup WA LUNAS"
-                          >
-                            <CheckCircle2 className="w-4 h-4" />
-                            <span>Tandai Lunas &amp; Undang WA</span>
-                          </button>
-                        )
-                      )}
-
-                      {/* Explicit Delete Order Button for Admin */}
-                      {onDeleteOrder && (
-                        <button
-                          type="button"
-                          onClick={() => setOrderToDelete(order)}
-                          className="px-2.5 py-1.5 text-xs font-semibold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-950/90 rounded-xl transition-all border border-rose-200 dark:border-rose-900 inline-flex items-center gap-1 cursor-pointer"
-                          title="Hapus pesanan ini dari database"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>Hapus</span>
-                        </button>
-                      )}
-                    </div>
                   </div>
-                </div>
-              );
-            })
+                );
+              })
+            )}
+          </div>
+
+          {/* Compact Pagination */}
+          {filteredOrders.length > 0 && (
+            <div className="flex items-center justify-between gap-2 pt-1 text-[11px] text-slate-500 dark:text-slate-400">
+              <div className="flex items-center gap-2">
+                <select
+                  value={payPageSize}
+                  onChange={(e) => {
+                    setPayPageSize(Number(e.target.value));
+                    setPayPage(1);
+                  }}
+                  className="px-1.5 py-1 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-[11px] font-semibold text-slate-700 dark:text-slate-200"
+                >
+                  <option value={10}>10</option>
+                  <option value={25}>25</option>
+                  <option value={50}>50</option>
+                  <option value={100}>100</option>
+                </select>
+                <span className="font-mono">
+                  {(safePayPage - 1) * payPageSize + 1}–{Math.min(safePayPage * payPageSize, filteredOrders.length)} / {filteredOrders.length}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5 font-semibold">
+                <button
+                  type="button"
+                  disabled={safePayPage <= 1}
+                  onClick={() => setPayPage((p) => Math.max(1, p - 1))}
+                  className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  ‹
+                </button>
+                <span className="px-1.5 font-mono text-slate-700 dark:text-slate-200">
+                  {safePayPage} / {totalPayPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safePayPage >= totalPayPages}
+                  onClick={() => setPayPage((p) => Math.min(totalPayPages, p + 1))}
+                  className="px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  ›
+                </button>
+              </div>
+            </div>
           )}
         </div>
-
-        {/* Pagination Controls for Verifikasi Pembayaran */}
-        {filteredOrders.length > 0 && (
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-3 border-t border-slate-200 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300">
-            <div className="flex items-center gap-2">
-              <span>Tampilkan:</span>
-              <select
-                value={payPageSize}
-                onChange={(e) => {
-                  setPayPageSize(Number(e.target.value));
-                  setPayPage(1);
-                }}
-                className="px-2 py-1 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-semibold text-slate-900 dark:text-white"
-              >
-                <option value={10}>10 per halaman</option>
-                <option value={25}>25 per halaman</option>
-                <option value={50}>50 per halaman</option>
-                <option value={100}>100 per halaman</option>
-              </select>
-              <span>
-                (Menampilkan {(safePayPage - 1) * payPageSize + 1}-{Math.min(safePayPage * payPageSize, filteredOrders.length)} dari {filteredOrders.length} data)
-              </span>
-            </div>
-
-            <div className="flex items-center gap-2 font-semibold">
-              <button
-                type="button"
-                disabled={safePayPage <= 1}
-                onClick={() => setPayPage((p) => Math.max(1, p - 1))}
-                className="px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shadow-2xs"
-              >
-                ← Sebelumnya
-              </button>
-              <span className="px-2 font-mono font-bold text-slate-800 dark:text-slate-200">
-                Halaman {safePayPage} / {totalPayPages}
-              </span>
-              <button
-                type="button"
-                disabled={safePayPage >= totalPayPages}
-                onClick={() => setPayPage((p) => Math.min(totalPayPages, p + 1))}
-                className="px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors shadow-2xs"
-              >
-                Selanjutnya →
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
       )}
 
       {/* TAB 2: STATUS PROSES KIRIM */}
@@ -3583,6 +3634,59 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                         placeholder="Keterangan barang..."
                       />
                     </div>
+
+                    {/* Varian Ukuran (Opsional, misal S, M, L, XL, XXL untuk Kaos) */}
+                    <div>
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                          Varian Ukuran (Opsional, pisahkan koma):
+                        </label>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const preset = ['S', 'M', 'L', 'XL', 'XXL'];
+                              setSizeInputDrafts((prev) => ({ ...prev, [prod.id]: preset.join(', ') }));
+                              handleProductChange(idx, 'sizes', preset);
+                            }}
+                            className="px-1.5 py-0.5 rounded bg-fuchsia-100 dark:bg-fuchsia-950/70 text-fuchsia-700 dark:text-fuchsia-300 border border-fuchsia-200 dark:border-fuchsia-800 text-[10px] font-bold hover:bg-fuchsia-200 cursor-pointer"
+                          >
+                            Isi S–XXL
+                          </button>
+                          {(prod.sizes && prod.sizes.length > 0) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSizeInputDrafts((prev) => ({ ...prev, [prod.id]: '' }));
+                                handleProductChange(idx, 'sizes', []);
+                              }}
+                              className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-300 dark:border-slate-700 text-[10px] font-bold hover:bg-slate-200 cursor-pointer"
+                            >
+                              Hapus Ukuran
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <input
+                        type="text"
+                        value={
+                          prod.id in sizeInputDrafts
+                            ? sizeInputDrafts[prod.id]
+                            : (prod.sizes || []).join(', ')
+                        }
+                        onChange={(e) => {
+                          const raw = e.target.value;
+                          setSizeInputDrafts((prev) => ({ ...prev, [prod.id]: raw }));
+                          const parsed = raw
+                            .split(',')
+                            .map((s) => s.trim())
+                            .filter(Boolean);
+                          handleProductChange(idx, 'sizes', parsed);
+                        }}
+                        className="w-full px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono focus:ring-2 focus:ring-fuchsia-500 focus:outline-none text-slate-900 dark:text-white"
+                        placeholder="Kosongkan jika tanpa ukuran, atau isi: S, M, L, XL, XXL"
+                      />
+                    </div>
                   </div>
                 </div>
               );
@@ -3977,6 +4081,20 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       {/* TAB 6: PENGATURAN SERVER & REALTIME CLOUD */}
       {adminTab === 'sheets' && (
         <div className="space-y-6 animate-in fade-in duration-150">
+          {isMerch && (isMerchSheetUnsupported || getMerchScopeSupportStatus() === false) && (
+            <div className="p-4 bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 rounded-2xl text-xs text-amber-900 dark:text-amber-200 space-y-1.5">
+              <div className="font-extrabold flex items-center gap-2 text-amber-800 dark:text-amber-300">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>Perlu Update Google Apps Script (1x Saja) untuk Tab Merchandise</span>
+              </div>
+              <p className="leading-relaxed">
+                Google Sheet Anda masih memakai script versi lama sehingga data Merchandise sementara disimpan aman secara lokal (data PCB tetap terlindungi). Agar tab{' '}
+                <code className="font-mono font-bold">MerchOrders, MerchProducts, MerchDanaConfig, MerchWAConfig, MerchExpenses, MerchSettings</code>{' '}
+                aktif otomatis: buka Google Sheet → <b>Extensions → Apps Script</b> → tempel isi file <code className="font-mono font-bold">google-apps-script.gs</code> terbaru → klik <b>Deploy → Manage deployments → Edit (ikon pensil) → New version → Deploy</b>.
+              </p>
+            </div>
+          )}
+
           <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700/80 p-5 sm:p-6 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-xl bg-indigo-100 dark:bg-indigo-950/80 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold shrink-0 shadow-2xs">
@@ -3984,10 +4102,12 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               </div>
               <div>
                 <h2 className="font-extrabold text-base sm:text-lg text-slate-900 dark:text-white">
-                  Koneksi Database Google Sheets
+                  {isMerch ? 'Koneksi Database Google Sheets (PO Merchandise)' : 'Koneksi Database Google Sheets (PO PCB)'}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  Gunakan Google Sheets sebagai database 100% gratis dan aman.
+                  {isMerch
+                    ? 'Menggunakan tab khusus MerchOrders, MerchProducts, MerchDanaConfig, MerchWAConfig, MerchExpenses di Google Sheet yang sama.'
+                    : 'Gunakan Google Sheets sebagai database 100% gratis dan aman.'}
                 </p>
               </div>
             </div>

@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <title>Preview 3D — Delta Acrylic</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: 'Segoe UI', sans-serif; background: #0b1120; color: #e2e8f0; display: flex; height: 100vh; overflow: hidden; }
+    #ui { width: 270px; background: #111827; border-right: 1px solid #1f2937; padding: 14px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }
+    h2 { font-size: 15px; color: #38bdf8; }
+    .card { background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
+    label.r { display: flex; justify-content: space-between; cursor: pointer; }
+    .btns { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+    button { background: #334155; color: #fff; border: 1px solid #475569; border-radius: 6px; padding: 6px; font-size: 12px; cursor: pointer; }
+    button:hover { background: #475569; }
+    #vp { flex: 1; position: relative; min-width: 0; min-height: 0; }
+    #hud { position: absolute; bottom: 12px; left: 12px; background: rgba(15,23,42,0.85); padding: 7px 11px; border-radius: 7px; font-size: 12px; border: 1px solid #334155; pointer-events: none; }
+    body.embed #ui { display: none; }
+    body.embed #hud { font-size: 11px; padding: 5px 9px; bottom: 10px; left: 10px; }
+    @media (max-width: 767px) {
+      body:not(.embed) { flex-direction: column-reverse; }
+      body:not(.embed) #ui { width: 100%; max-height: 40vh; border-right: none; border-top: 1px solid #1f2937; padding: 12px; }
+      body:not(.embed) #vp { flex: 1; min-height: 55vh; }
+      body:not(.embed) #hud { font-size: 11px; padding: 5px 9px; }
+    }
+  </style>
+</head>
+<body>
+  <div id="ui">
+    <h2>Preview 3D Desain Anda</h2>
+    <div style="font-size:11.5px;color:#94a3b8;">Dalam: 159×89×114 mm | Tebal: 3.0 mm</div>
+    <div class="card">
+      <strong>Copot / Pasang Sisi</strong>
+      <label class="r"><span>Panel Depan</span><input type="checkbox" id="c_front" checked onchange="syncVis()"/></label>
+      <label class="r"><span>Panel Belakang</span><input type="checkbox" id="c_back" checked onchange="syncVis()"/></label>
+      <label class="r"><span>Panel Atas</span><input type="checkbox" id="c_top" checked onchange="syncVis()"/></label>
+      <label class="r"><span>Panel Bawah</span><input type="checkbox" id="c_bottom" checked onchange="syncVis()"/></label>
+      <label class="r"><span>Panel Kiri</span><input type="checkbox" id="c_left" checked onchange="syncVis()"/></label>
+      <label class="r"><span>Panel Kanan</span><input type="checkbox" id="c_right" checked onchange="syncVis()"/></label>
+    </div>
+    <div class="card">
+      <strong>Bongkar Rangka (Explode)</strong>
+      <input type="range" id="exp" min="0" max="60" value="0" oninput="setExp(this.value)" />
+    </div>
+    <div class="card">
+      <strong>Warna Akrilik</strong>
+      <div class="btns">
+        <button onclick="setMat('smoke')">Smoke Gelap</button>
+        <button onclick="setMat('clear')">Bening Clear</button>
+      </div>
+    </div>
+    <div class="card">
+      <strong>Kamera</strong>
+      <div class="btns">
+        <button onclick="cam(140,95,190)">Isometrik</button>
+        <button onclick="cam(0,10,230)">Depan</button>
+        <button onclick="cam(0,10,-230)">Belakang</button>
+        <button onclick="cam(220,20,0)">Samping</button>
+      </div>
+    </div>
+  </div>
+  <div id="vp"><div id="hud">Drag kiri: Putar 360° • Drag kanan: Geser • Scroll: Zoom</div></div>
+  <script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.164.1/build/three.module.js","three/addons/":"https://unpkg.com/three@0.164.1/examples/jsm/"}}</script>
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+    const DATA = {"inner_w": 159.0, "inner_h": 89.0, "inner_d": 114.0, "thickness": 3.0, "joint_type": "tslot", "active_panels": ["front", "back", "top", "bottom", "left", "right"], "panels": {"front": {"pw": 171.0, "ph": 101.0, "polylines": [], "rects": [[0.0, 0.0, 171.0, 101.0, 2.0], [29.400000000000002, 3.0, 12.0, 3.0, 0.0], [129.6, 3.0, 12.0, 3.0, 0.0], [29.400000000000002, 95.0, 12.0, 3.0, 0.0], [129.6, 95.0, 12.0, 3.0, 0.0], [6.0, 20.240000000000002, 3.0, 12.0, 0.0], [6.0, 68.76, 3.0, 12.0, 0.0], [162.0, 20.240000000000002, 3.0, 12.0, 0.0], [162.0, 68.76, 3.0, 12.0, 0.0], [25.0, 11.149999999999999, 84.0, 54.7, 0.0], [30.0, 72.0, 10.0, 18.5, 1.0], [122.5, 18.0, 30.0, 16.0, 0.0], [13.5, 72.0, 10.0, 18.5, 1.0]], "circles": [[59.1, 4.5, 1.6], [111.9, 4.5, 1.6], [59.1, 96.5, 1.6], [111.9, 96.5, 1.6], [7.5, 50.5, 1.6], [163.5, 50.5, 1.6], [20.75, 13.5, 1.6], [20.75, 63.5, 1.6], [113.25, 13.5, 1.6], [113.25, 63.5, 1.6], [148.0, 58.5, 3.5], [52.0, 82.5, 5.9], [134.0, 82.5, 3.0], [148.0, 82.5, 5.5], [68.62, 82.5, 5.9], [85.25, 82.5, 5.9], [101.88, 82.5, 5.9], [118.5, 82.5, 5.9], [122.5, 11.5, 1.3], [122.5, 40.5, 1.3], [152.5, 11.5, 1.3], [152.5, 40.5, 1.3], [127.5, 50.5, 3.5], [127.5, 67.0, 3.5]], "arcs": [], "cut_lines": [], "texts": [], "images": [], "engrave_rects": [], "engrave_circles": [], "engrave_lines": []}, "back": {"pw": 171.0, "ph": 101.0, "polylines": [], "rects": [[0.0, 0.0, 171.0, 101.0, 2.0], [29.400000000000002, 3.0, 12.0, 3.0, 0.0], [129.6, 3.0, 12.0, 3.0, 0.0], [29.400000000000002, 95.0, 12.0, 3.0, 0.0], [129.6, 95.0, 12.0, 3.0, 0.0], [6.0, 20.240000000000002, 3.0, 12.0, 0.0], [6.0, 68.76, 3.0, 12.0, 0.0], [162.0, 20.240000000000002, 3.0, 12.0, 0.0], [162.0, 68.76, 3.0, 12.0, 0.0], [142.5, 43.5, 9.0, 14.0, 1.0]], "circles": [[59.1, 4.5, 1.6], [111.9, 4.5, 1.6], [59.1, 96.5, 1.6], [111.9, 96.5, 1.6], [7.5, 50.5, 1.6], [163.5, 50.5, 1.6], [36.0, 50.5, 8.0], [69.25, 34.25, 1.7], [69.25, 66.75, 1.7], [101.75, 34.25, 1.7], [101.75, 66.75, 1.7], [127.5, 50.5, 4.0]], "arcs": [[85.5, 50.5, 5.5, 10.5, -33.0, 33.0], [85.5, 50.5, 13.0, 18.0, -38.0, 38.0], [85.5, 50.5, 5.5, 10.5, 57.0, 123.0], [85.5, 50.5, 13.0, 18.0, 52.0, 128.0], [85.5, 50.5, 5.5, 10.5, 147.0, 213.0], [85.5, 50.5, 13.0, 18.0, 142.0, 218.0], [85.5, 50.5, 5.5, 10.5, 237.0, 303.0], [85.5, 50.5, 13.0, 18.0, 232.0, 308.0]], "cut_lines": [], "texts": [], "images": [], "engrave_rects": [], "engrave_circles": [], "engrave_lines": []}, "top": {"pw": 165.0, "ph": 114.0, "polylines": [[[0.0, 0.0], [26.400000000000002, 0.0], [26.400000000000002, -3.0], [38.400000000000006, -3.0], [38.400000000000006, 0.0], [54.5, 0.0], [54.5, 4.0], [53.300000000000004, 4.0], [53.300000000000004, 6.6], [54.5, 6.6], [54.5, 9.5], [57.7, 9.5], [57.7, 6.6], [58.9, 6.6], [58.9, 4.0], [57.7, 4.0], [57.7, 0.0], [107.30000000000001, 0.0], [107.30000000000001, 4.0], [106.10000000000001, 4.0], [106.10000000000001, 6.6], [107.30000000000001, 6.6], [107.30000000000001, 9.5], [110.5, 9.5], [110.5, 6.6], [111.7, 6.6], [111.7, 4.0], [110.5, 4.0], [110.5, 0.0], [126.6, 0.0], [126.6, -3.0], [138.6, -3.0], [138.6, 0.0], [165.0, 0.0], [165.0, 114.0], [138.6, 114.0], [138.6, 117.0], [126.6, 117.0], [126.6, 114.0], [110.5, 114.0], [110.5, 110.0], [111.69999999999999, 110.0], [111.69999999999999, 107.4], [110.5, 107.4], [110.5, 104.5], [107.3, 104.5], [107.3, 107.4], [106.1, 107.4], [106.1, 110.0], [107.3, 110.0], [107.3, 114.0], [57.69999999999999, 114.0], [57.69999999999999, 110.0], [58.89999999999999, 110.0], [58.89999999999999, 107.4], [57.69999999999999, 107.4], [57.69999999999999, 104.5], [54.5, 104.5], [54.5, 107.4], [53.3, 107.4], [53.3, 110.0], [54.5, 110.0], [54.5, 114.0], [38.400000000000006, 114.0], [38.400000000000006, 117.0], [26.400000000000006, 117.0], [26.400000000000006, 114.0], [0.0, 114.0]]], "rects": [[3.0, 18.240000000000002, 3.0, 12.0, 0.0], [3.0, 83.75999999999999, 3.0, 12.0, 0.0], [159.0, 18.240000000000002, 3.0, 12.0, 0.0], [159.0, 83.75999999999999, 3.0, 12.0, 0.0]], "circles": [[4.5, 57.0, 1.6], [160.5, 57.0, 1.6]], "arcs": [], "cut_lines": [], "texts": [], "images": [], "engrave_rects": [], "engrave_circles": [], "engrave_lines": []}, "bottom": {"pw": 165.0, "ph": 114.0, "polylines": [[[0.0, 0.0], [26.400000000000002, 0.0], [26.400000000000002, -3.0], [38.400000000000006, -3.0], [38.400000000000006, 0.0], [54.5, 0.0], [54.5, 4.0], [53.300000000000004, 4.0], [53.300000000000004, 6.6], [54.5, 6.6], [54.5, 9.5], [57.7, 9.5], [57.7, 6.6], [58.9, 6.6], [58.9, 4.0], [57.7, 4.0], [57.7, 0.0], [107.30000000000001, 0.0], [107.30000000000001, 4.0], [106.10000000000001, 4.0], [106.10000000000001, 6.6], [107.30000000000001, 6.6], [107.30000000000001, 9.5], [110.5, 9.5], [110.5, 6.6], [111.7, 6.6], [111.7, 4.0], [110.5, 4.0], [110.5, 0.0], [126.6, 0.0], [126.6, -3.0], [138.6, -3.0], [138.6, 0.0], [165.0, 0.0], [165.0, 114.0], [138.6, 114.0], [138.6, 117.0], [126.6, 117.0], [126.6, 114.0], [110.5, 114.0], [110.5, 110.0], [111.69999999999999, 110.0], [111.69999999999999, 107.4], [110.5, 107.4], [110.5, 104.5], [107.3, 104.5], [107.3, 107.4], [106.1, 107.4], [106.1, 110.0], [107.3, 110.0], [107.3, 114.0], [57.69999999999999, 114.0], [57.69999999999999, 110.0], [58.89999999999999, 110.0], [58.89999999999999, 107.4], [57.69999999999999, 107.4], [57.69999999999999, 104.5], [54.5, 104.5], [54.5, 107.4], [53.3, 107.4], [53.3, 110.0], [54.5, 110.0], [54.5, 114.0], [38.400000000000006, 114.0], [38.400000000000006, 117.0], [26.400000000000006, 117.0], [26.400000000000006, 114.0], [0.0, 114.0]]], "rects": [[3.0, 18.240000000000002, 3.0, 12.0, 0.0], [3.0, 83.75999999999999, 3.0, 12.0, 0.0], [159.0, 18.240000000000002, 3.0, 12.0, 0.0], [159.0, 83.75999999999999, 3.0, 12.0, 0.0]], "circles": [[4.5, 57.0, 1.6], [160.5, 57.0, 1.6]], "arcs": [], "cut_lines": [], "texts": [], "images": [], "engrave_rects": [], "engrave_circles": [], "engrave_lines": []}, "left": {"pw": 114.0, "ph": 89.0, "polylines": [[[0.0, 0.0], [18.240000000000002, 0.0], [18.240000000000002, -3.0], [30.240000000000002, -3.0], [30.240000000000002, 0.0], [55.4, 0.0], [55.4, 4.0], [54.2, 4.0], [54.2, 6.6], [55.4, 6.6], [55.4, 9.5], [58.6, 9.5], [58.6, 6.6], [59.8, 6.6], [59.8, 4.0], [58.6, 4.0], [58.6, 0.0], [83.75999999999999, 0.0], [83.75999999999999, -3.0], [95.75999999999999, -3.0], [95.75999999999999, 0.0], [114.0, 0.0], [114.0, 14.24], [117.0, 14.24], [117.0, 26.240000000000002], [114.0, 26.240000000000002], [114.0, 42.9], [110.0, 42.9], [110.0, 41.7], [107.4, 41.7], [107.4, 42.9], [104.5, 42.9], [104.5, 46.1], [107.4, 46.1], [107.4, 47.3], [110.0, 47.3], [110.0, 46.1], [114.0, 46.1], [114.0, 62.760000000000005], [117.0, 62.760000000000005], [117.0, 74.76], [114.0, 74.76], [114.0, 89.0], [95.75999999999999, 89.0], [95.75999999999999, 92.0], [83.75999999999999, 92.0], [83.75999999999999, 89.0], [58.6, 89.0], [58.6, 85.0], [59.8, 85.0], [59.8, 82.4], [58.6, 82.4], [58.6, 79.5], [55.4, 79.5], [55.4, 82.4], [54.2, 82.4], [54.2, 85.0], [55.4, 85.0], [55.4, 89.0], [30.24000000000001, 89.0], [30.24000000000001, 92.0], [18.24000000000001, 92.0], [18.24000000000001, 89.0], [0.0, 89.0], [0.0, 74.76], [-3.0, 74.76], [-3.0, 62.76], [0.0, 62.76], [0.0, 46.1], [4.0, 46.1], [4.0, 47.3], [6.6, 47.3], [6.6, 46.1], [9.5, 46.1], [9.5, 42.9], [6.6, 42.9], [6.6, 41.7], [4.0, 41.7], [4.0, 42.9], [0.0, 42.9], [0.0, 26.239999999999995], [-3.0, 26.239999999999995], [-3.0, 14.239999999999995], [0.0, 14.239999999999995]]], "rects": [], "circles": [[57.0, 48.0, 1.8], [64.0, 48.0, 1.8], [60.5, 54.06217782649107, 1.8], [53.5, 54.06217782649107, 1.8], [50.0, 48.0, 1.8], [53.5, 41.937822173508934, 1.8], [60.49999999999999, 41.93782217350893, 1.8], [71.0, 48.0, 1.8], [69.12435565298215, 55.0, 1.8], [64.0, 60.12435565298214, 1.8], [57.0, 62.0, 1.8], [50.0, 60.124355652982146, 1.8], [44.87564434701786, 55.00000000000001, 1.8], [43.0, 48.0, 1.8], [44.875644347017854, 41.0, 1.8], [49.99999999999999, 35.87564434701786, 1.8], [57.0, 34.0, 1.8], [63.99999999999999, 35.875644347017854, 1.8], [69.12435565298213, 40.99999999999999, 1.8]], "arcs": [], "cut_lines": [], "texts": [], "images": [], "engrave_rects": [], "engrave_circles": [], "engrave_lines": []}, "right": {"pw": 114.0, "ph": 89.0, "polylines": [[[0.0, 0.0], [18.240000000000002, 0.0], [18.240000000000002, -3.0], [30.240000000000002, -3.0], [30.240000000000002, 0.0], [55.4, 0.0], [55.4, 4.0], [54.2, 4.0], [54.2, 6.6], [55.4, 6.6], [55.4, 9.5], [58.6, 9.5], [58.6, 6.6], [59.8, 6.6], [59.8, 4.0], [58.6, 4.0], [58.6, 0.0], [83.75999999999999, 0.0], [83.75999999999999, -3.0], [95.75999999999999, -3.0], [95.75999999999999, 0.0], [114.0, 0.0], [114.0, 14.24], [117.0, 14.24], [117.0, 26.240000000000002], [114.0, 26.240000000000002], [114.0, 42.9], [110.0, 42.9], [110.0, 41.7], [107.4, 41.7], [107.4, 42.9], [104.5, 42.9], [104.5, 46.1], [107.4, 46.1], [107.4, 47.3], [110.0, 47.3], [110.0, 46.1], [114.0, 46.1], [114.0, 62.760000000000005], [117.0, 62.760000000000005], [117.0, 74.76], [114.0, 74.76], [114.0, 89.0], [95.75999999999999, 89.0], [95.75999999999999, 92.0], [83.75999999999999, 92.0], [83.75999999999999, 89.0], [58.6, 89.0], [58.6, 85.0], [59.8, 85.0], [59.8, 82.4], [58.6, 82.4], [58.6, 79.5], [55.4, 79.5], [55.4, 82.4], [54.2, 82.4], [54.2, 85.0], [55.4, 85.0], [55.4, 89.0], [30.24000000000001, 89.0], [30.24000000000001, 92.0], [18.24000000000001, 92.0], [18.24000000000001, 89.0], [0.0, 89.0], [0.0, 74.76], [-3.0, 74.76], [-3.0, 62.76], [0.0, 62.76], [0.0, 46.1], [4.0, 46.1], [4.0, 47.3], [6.6, 47.3], [6.6, 46.1], [9.5, 46.1], [9.5, 42.9], [6.6, 42.9], [6.6, 41.7], [4.0, 41.7], [4.0, 42.9], [0.0, 42.9], [0.0, 26.239999999999995], [-3.0, 26.239999999999995], [-3.0, 14.239999999999995], [0.0, 14.239999999999995]]], "rects": [], "circles": [[57.0, 48.0, 1.8], [64.0, 48.0, 1.8], [60.5, 54.06217782649107, 1.8], [53.5, 54.06217782649107, 1.8], [50.0, 48.0, 1.8], [53.5, 41.937822173508934, 1.8], [60.49999999999999, 41.93782217350893, 1.8], [71.0, 48.0, 1.8], [69.12435565298215, 55.0, 1.8], [64.0, 60.12435565298214, 1.8], [57.0, 62.0, 1.8], [50.0, 60.124355652982146, 1.8], [44.87564434701786, 55.00000000000001, 1.8], [43.0, 48.0, 1.8], [44.875644347017854, 41.0, 1.8], [49.99999999999999, 35.87564434701786, 1.8], [57.0, 34.0, 1.8], [63.99999999999999, 35.875644347017854, 1.8], [69.12435565298213, 40.99999999999999, 1.8]], "arcs": [], "cut_lines": [], "texts": [], "images": [], "engrave_rects": [], "engrave_circles": [], "engrave_lines": []}}};
+    const isEmbed = new URLSearchParams(window.location.search).get('embed') === '1';
+    if (isEmbed) document.body.classList.add('embed');
+    const vp = document.getElementById('vp');
+    const scene = new THREE.Scene(); scene.background = new THREE.Color(0x0f172a);
+    const camera = new THREE.PerspectiveCamera(40, Math.max(1, vp.clientWidth)/Math.max(1, vp.clientHeight), 1, 2000);
+    camera.position.set(140, 95, 190);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(vp.clientWidth, vp.clientHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    vp.appendChild(renderer.domElement);
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    if (isEmbed) {
+      controls.autoRotate = true;
+      controls.autoRotateSpeed = 1.6;
+      renderer.domElement.addEventListener('pointerdown', () => { controls.autoRotate = false; }, { once: true });
+    }
+    scene.add(new THREE.AmbientLight(0xffffff, 0.8));
+    const d1 = new THREE.DirectionalLight(0xffffff, 1.3); d1.position.set(150,220,180); scene.add(d1);
+    const d2 = new THREE.DirectionalLight(0x93c5fd, 0.65); d2.position.set(-150,-80,-140); scene.add(d2);
+    const acrMat = new THREE.MeshPhysicalMaterial({ color: 0x1e293b, transparent: true, opacity: 0.65, roughness: 0.14, clearcoat: 1, side: THREE.DoubleSide });
+    const edgeMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.45 });
+
+    function makeOrderedPath(pts, wantCW) {
+      const vecs = pts.map(([x, y]) => new THREE.Vector2(x, y));
+      if (THREE.ShapeUtils.isClockWise(vecs) !== wantCW) vecs.reverse();
+      const p = new THREE.Path();
+      p.moveTo(vecs[0].x, vecs[0].y);
+      for (let i = 1; i < vecs.length; i++) p.lineTo(vecs[i].x, vecs[i].y);
+      p.closePath();
+      return p;
+    }
+
+    function buildPanelMesh(g) {
+      const pw = g.pw, ph = g.ph;
+      const lx = x => x - pw / 2;
+      const ly = y => -(y - ph / 2);
+      let outerPts = [];
+      let outerIdx = -1;
+      let polyStart = 0;
+      const rectPts = (rx, ry, rw, rh, rr) => {
+        const r = Math.min(rr || 0, rw / 2, rh / 2);
+        if (r <= 0.05) return [[lx(rx), ly(ry)], [lx(rx+rw), ly(ry)], [lx(rx+rw), ly(ry+rh)], [lx(rx), ly(ry+rh)]];
+        const pts = [];
+        const cs = [
+          [rx + rw - r, ry + r, -90, 0],
+          [rx + rw - r, ry + rh - r, 0, 90],
+          [rx + r, ry + rh - r, 90, 180],
+          [rx + r, ry + r, 180, 270]
+        ];
+        cs.forEach(([cx, cy, a0, a1]) => {
+          for (let d = a0; d <= a1; d += 5) {
+            const a = d * Math.PI / 180;
+            pts.push([lx(cx + r * Math.cos(a)), ly(cy + r * Math.sin(a))]);
+          }
+        });
+        return pts;
+      };
+
+      const isFaceTSlot = ((DATA.joint_type === 'tslot' || DATA.joint_type === 'polos') && g.rects.length > 0 && Math.abs(g.rects[0][2] - pw) < 0.1 && Math.abs(g.rects[0][3] - ph) < 0.1);
+      if (isFaceTSlot) {
+        outerIdx = 0;
+        const [rx, ry, rw, rh, rr] = g.rects[0];
+        outerPts = rectPts(rx, ry, rw, rh, rr);
+      } else if (g.polylines.length > 0) {
+        polyStart = 1;
+        outerPts = g.polylines[0].map(([x, y]) => [lx(x), ly(y)]);
+      }
+      const vecs = outerPts.map(([x, y]) => new THREE.Vector2(x, y));
+      if (THREE.ShapeUtils.isClockWise(vecs)) vecs.reverse();
+      const shape = new THREE.Shape(vecs);
+
+      for (let i = polyStart; i < g.polylines.length; i++) {
+        shape.holes.push(makeOrderedPath(g.polylines[i].map(([x, y]) => [lx(x), ly(y)]), true));
+      }
+
+      g.rects.forEach(([rx, ry, rw, rh, rr], idx) => {
+        if (idx === outerIdx) return;
+        shape.holes.push(makeOrderedPath(rectPts(rx, ry, rw, rh, rr), true));
+      });
+      g.circles.forEach(([cx, cy, cr]) => {
+        const p = new THREE.Path();
+        p.absarc(lx(cx), ly(cy), cr, 0, Math.PI * 2, true); // CW hole
+        shape.holes.push(p);
+      });
+      g.arcs.forEach(([cx, cy, rIn, rOut, a1d, a2d]) => {
+        const pts = [];
+        for (let d = a1d; d <= a2d; d += 4) {
+          const a = d * Math.PI / 180;
+          pts.push([lx(cx + rOut * Math.cos(a)), ly(cy + rOut * Math.sin(a))]);
+        }
+        for (let d = a2d; d >= a1d; d -= 4) {
+          const a = d * Math.PI / 180;
+          pts.push([lx(cx + rIn * Math.cos(a)), ly(cy + rIn * Math.sin(a))]);
+        }
+        shape.holes.push(makeOrderedPath(pts, true));
+      });
+      const geo = new THREE.ExtrudeGeometry(shape, { depth: DATA.thickness, bevelEnabled: false, curveSegments: 20 });
+      geo.translate(0, 0, -DATA.thickness / 2);
+      const grp = new THREE.Group();
+      grp.add(new THREE.Mesh(geo, acrMat));
+      // Draw exact 2D cut outlines on front (+t/2) & back (-t/2) faces (no EdgesGeometry triangulation artifacts)
+      const addLoop = (pts2d) => {
+        for (const zOff of [DATA.thickness/2 + 0.05, -DATA.thickness/2 - 0.05]) {
+          const lGeo = new THREE.BufferGeometry().setFromPoints(pts2d.map(([x, y]) => new THREE.Vector3(x, y, zOff)));
+          grp.add(new THREE.LineLoop(lGeo, edgeMat));
+        }
+      };
+      addLoop(outerPts);
+      g.rects.forEach(([rx, ry, rw, rh, rr], idx) => {
+        if (idx === outerIdx) return;
+        addLoop(rectPts(rx, ry, rw, rh, rr));
+      });
+      g.circles.forEach(([cx, cy, cr]) => {
+        const cPts = [];
+        for (let i = 0; i < 24; i++) {
+          const a = i * Math.PI * 2 / 24;
+          cPts.push([lx(cx) + cr * Math.cos(a), ly(cy) + cr * Math.sin(a)]);
+        }
+        addLoop(cPts);
+      });
+      for (let i = polyStart; i < g.polylines.length; i++) {
+        addLoop(g.polylines[i].map(([x, y]) => [lx(x), ly(y)]));
+      }
+      if (g.cut_lines && g.cut_lines.length) {
+        const cutLineMat = new THREE.LineBasicMaterial({ color: 0xef4444 });
+        g.cut_lines.forEach(([x1, y1, x2, y2]) => {
+          for (const zOff of [DATA.thickness/2 + 0.08, -DATA.thickness/2 - 0.08]) {
+            const sGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(lx(x1), ly(y1), zOff), new THREE.Vector3(lx(x2), ly(y2), zOff)]);
+            grp.add(new THREE.Line(sGeo, cutLineMat));
+          }
+        });
+      }
+      if (g.engrave_lines && g.engrave_lines.length) {
+        const engLineMat = new THREE.LineBasicMaterial({ color: 0x38bdf8 });
+        const zE = DATA.thickness/2 + 0.08;
+        g.engrave_lines.forEach(([x1, y1, x2, y2]) => {
+          const sGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(lx(x1), ly(y1), zE), new THREE.Vector3(lx(x2), ly(y2), zE)]);
+          grp.add(new THREE.Line(sGeo, engLineMat));
+        });
+      }
+      if (g.images) {
+        g.images.forEach(([ix, iy, iw, ih, b64]) => {
+          if (!b64) return;
+          const tex = new THREE.TextureLoader().load('data:image/png;base64,' + b64);
+          const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: 0.95, side: THREE.DoubleSide });
+          const plane = new THREE.Mesh(new THREE.PlaneGeometry(iw, ih), mat);
+          plane.position.set(lx(ix + iw/2), ly(iy + ih/2), DATA.thickness/2 + 0.25);
+          grp.add(plane);
+        });
+      }
+      if (g.texts) {
+        g.texts.forEach(([tx, ty, txt, fs, rot, ff, fst]) => {
+          const cv = document.createElement('canvas');
+          const c = cv.getContext('2d');
+          const cssFont = (fst && fst.includes('Italic') ? 'italic ' : '') + (fst && fst.includes('Bold') ? 'bold ' : '') + '64px "' + (ff || 'Arial') + '", sans-serif';
+          c.font = cssFont;
+          const tw = Math.ceil(c.measureText(txt).width + 40);
+          cv.width = Math.max(128, tw);
+          cv.height = 110;
+          c.font = cssFont;
+          c.fillStyle = '#38bdf8';
+          c.textAlign = 'center';
+          c.textBaseline = 'middle';
+          c.fillText(txt, cv.width / 2, cv.height / 2);
+          const tex = new THREE.CanvasTexture(cv);
+          const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, opacity: 0.98, depthWrite: false, side: THREE.DoubleSide });
+          const plane = new THREE.Mesh(new THREE.PlaneGeometry(fs * (cv.width / 64), fs * (cv.height / 64)), mat);
+          plane.renderOrder = 2;
+          plane.position.set(lx(tx), ly(ty), DATA.thickness/2 + 0.35);
+          if (rot) plane.rotation.z = rot * Math.PI / 180;
+          grp.add(plane);
+        });
+      }
+      const engLineMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.95 });
+      if (g.engrave_rects) {
+        g.engrave_rects.forEach(([rx, ry, rw, rh, rr, isFill]) => {
+          const pts = rectPts(rx, ry, rw, rh, rr);
+          grp.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts.map(([x,y]) => new THREE.Vector3(x,y,DATA.thickness/2+0.2))), engLineMat));
+        });
+      }
+      if (g.engrave_circles) {
+        g.engrave_circles.forEach(([cx, cy, cr, isFill]) => {
+          const pts = [];
+          for (let i=0;i<32;i++) { const a=i*Math.PI*2/32; pts.push(new THREE.Vector3(lx(cx)+cr*Math.cos(a), ly(cy)+cr*Math.sin(a), DATA.thickness/2+0.2)); }
+          grp.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), engLineMat));
+        });
+      }
+      if (g.engrave_lines) {
+        g.engrave_lines.forEach(([x1, y1, x2, y2]) => {
+          grp.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(lx(x1),ly(y1),DATA.thickness/2+0.2), new THREE.Vector3(lx(x2),ly(y2),DATA.thickness/2+0.2)]), engLineMat));
+        });
+      }
+      return grp;
+    }
+
+    const groups = {};
+    const activeSet = new Set(DATA.active_panels || ['front','back','top','bottom','left','right']);
+    for (const k of ['front','back','top','bottom','left','right']) {
+      if (!activeSet.has(k)) continue;
+      groups[k] = buildPanelMesh(DATA.panels[k]);
+      scene.add(groups[k]);
+    }
+    if (groups.back) groups.back.rotation.y = Math.PI;
+    if (groups.top) groups.top.rotation.x = -Math.PI / 2;
+    if (groups.bottom) groups.bottom.rotation.x = Math.PI / 2;
+    if (groups.left) groups.left.rotation.y = -Math.PI / 2;
+    if (groups.right) groups.right.rotation.y = Math.PI / 2;
+
+    const t = DATA.thickness, hd = DATA.inner_d / 2, hh = DATA.inner_h / 2, hw = DATA.inner_w / 2;
+    const lrPos = DATA.joint_type === 'tslot' ? (hw - t/2) : (hw + t/2);
+    const singleZ = (Object.keys(groups).length === 1);
+    function setPos(e) {
+      if (groups.front) groups.front.position.set(0, 0, singleZ ? 0 : (hd + t/2 + e));
+      if (groups.back) groups.back.position.set(0, 0, singleZ ? 0 : (-hd - t/2 - e));
+      if (groups.top) groups.top.position.set(0, hh + t/2 + e, 0);
+      if (groups.bottom) groups.bottom.position.set(0, -hh - t/2 - e, 0);
+      if (groups.left) groups.left.position.set(-lrPos - e, 0, 0);
+      if (groups.right) groups.right.position.set(lrPos + e, 0, 0);
+    }
+    setPos(0);
+    window.setExp = v => setPos(+v);
+    window.syncVis = () => { for (const k of Object.keys(groups)) groups[k].visible = document.getElementById('c_'+k).checked; };
+    window.setMat = m => {
+      if (m === 'smoke') { acrMat.color.setHex(0x1e293b); acrMat.transparent = true; acrMat.opacity = 0.65; }
+      else { acrMat.color.setHex(0xe0f2fe); acrMat.transparent = true; acrMat.opacity = 0.35; }
+      acrMat.needsUpdate = true;
+    };
+    window.cam = (x,y,z) => { camera.position.set(x,y,z); controls.target.set(0,0,0); controls.update(); };
+    const handleResize = () => {
+      const w = Math.max(1, vp.clientWidth);
+      const h = Math.max(1, vp.clientHeight);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+    };
+    window.addEventListener('resize', handleResize);
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(handleResize).observe(vp);
+    }
+    (function anim() { requestAnimationFrame(anim); controls.update(); renderer.render(scene, camera); })();
+  </script>
+</body>
+</html>
