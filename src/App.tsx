@@ -161,6 +161,20 @@ export default function App() {
               cloudAdmin?.danaAccountName !== undefined && cloudAdmin.danaAccountName !== ''
                 ? String(cloudAdmin.danaAccountName)
                 : currentAdmin.danaAccountName,
+            qrisImageUrl:
+              cloudAdmin?.qrisImageUrl !== undefined && cloudAdmin.qrisImageUrl !== ''
+                ? String(cloudAdmin.qrisImageUrl)
+                : cloudData.settings?.danaConfig_v2?.qrisImageUrl ||
+                  cloudData.settings?.adminConfig?.qrisImageUrl ||
+                  currentAdmin.qrisImageUrl ||
+                  '',
+            qrisPayload:
+              cloudAdmin?.qrisPayload !== undefined && cloudAdmin.qrisPayload !== ''
+                ? String(cloudAdmin.qrisPayload)
+                : cloudData.settings?.danaConfig_v2?.qrisPayload ||
+                  cloudData.settings?.adminConfig?.qrisPayload ||
+                  currentAdmin.qrisPayload ||
+                  '',
             products:
               Array.isArray(cloudData.products) && cloudData.products.length > 0
                 ? cloudData.products
@@ -616,6 +630,7 @@ export default function App() {
         danaPhone={adminConfig.danaPhone}
         danaAccountName={adminConfig.danaAccountName}
         qrisImageUrl={adminConfig.qrisImageUrl}
+        qrisPayload={adminConfig.qrisPayload}
         onNewOrder={() => {
           setIsSuccessModalOpen(false);
           setActiveTab('form');

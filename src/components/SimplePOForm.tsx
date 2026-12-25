@@ -18,11 +18,13 @@ import {
   ZoomIn,
   X,
   Box,
-  Maximize2
+  Maximize2,
+  Ruler
 } from 'lucide-react';
 import { formatSimpleOrderForWA } from '../utils/waHelper';
 import { checkDuplicateOrder, normalizePhone, normalizeName, normalizeAddress } from '../utils/antiDuplicate';
 import kaosWaveDesignImg from '../../public/assets/aistudio/1797393787163_e28737d1.jpg';
+import kaosSizeChartImg from '../../public/assets/aistudio/UKURAN_KAOS_1ea0a507.jpeg';
 import { ACRYLIC_3D_PREVIEW_URL } from '../services/storage';
 import { SimplePOOrder, SimplePOItem, WAConfig, AdminStoreConfig, ProductSetting, POScope } from '../types/po';
 
@@ -123,13 +125,24 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
   const [notes, setNotes] = useState('');
   const [validationError, setValidationError] = useState<string | null>(null);
   const [copiedNextPo, setCopiedNextPo] = useState(false);
-  const [previewModalProduct, setPreviewModalProduct] = useState<{ name: string; imageUrl: string } | null>(null);
+  const [previewModalProduct, setPreviewModalProduct] = useState<{ name: string; title?: string; imageUrl: string } | null>(null);
   const [preview3DModalProduct, setPreview3DModalProduct] = useState<{ name: string; url: string } | null>(null);
 
   const getProductPreviewImage = (prod: ProductSetting): string | undefined => {
     if (prod.imageUrl) return prod.imageUrl;
     if (isMerch && (prod.id === 'kaos_waveid' || (prod.name || '').toLowerCase().includes('kaos'))) {
       return kaosWaveDesignImg;
+    }
+    return undefined;
+  };
+
+  const getProductSizeChartImage = (prod: ProductSetting): string | undefined => {
+    if (prod.sizeChartImageUrl) return prod.sizeChartImageUrl;
+    if (
+      isMerch &&
+      (prod.id === 'kaos_waveid' || (prod.name || '').toLowerCase().includes('kaos'))
+    ) {
+      return kaosSizeChartImg;
     }
     return undefined;
   };
@@ -552,18 +565,40 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
                       })()}
 
                       {/* Varian Ukuran (jika produk memiliki pilihan ukuran, misal Kaos S-XXL) */}
-                      {hasSizes && (
-                        <div className="space-y-1.5 pt-2 border-t border-slate-200/60 dark:border-slate-700/70">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
-                              Pilih Ukuran:
-                            </span>
-                            {selectedSizeEntries.length > 0 && (
-                              <span className="text-[10px] font-mono font-bold text-fuchsia-700 dark:text-fuchsia-300">
-                                Dipilih: {selectedSizeEntries.map((sz) => `${sz} ×${sel.sizeQuantities?.[sz]}`).join(', ')}
-                              </span>
-                            )}
-                          </div>
+                      {hasSizes && (() => {
+                        const sizeChartImg = getProductSizeChartImage(prod);
+                        return (
+                          <div className="space-y-1.5 pt-2 border-t border-slate-200/60 dark:border-slate-700/70">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <div className="flex items-center gap-2">
+                                <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-300">
+                                  Pilih Ukuran:
+                                </span>
+                                {sizeChartImg && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setPreviewModalProduct({
+                                        name: prod.name,
+                                        title: `Panduan Ukuran — ${prod.name}`,
+                                        imageUrl: sizeChartImg,
+                                      });
+                                    }}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/70 hover:bg-indigo-100 dark:hover:bg-indigo-900/70 border border-indigo-200 dark:border-indigo-800 transition-colors cursor-pointer"
+                                    title="Lihat tabel ukuran Lebar x Panjang"
+                                  >
+                                    <Ruler className="w-3 h-3" />
+                                    <span>Panduan Ukuran</span>
+                                  </button>
+                                )}
+                              </div>
+                              {selectedSizeEntries.length > 0 && (
+                                <span className="text-[10px] font-mono font-bold text-fuchsia-700 dark:text-fuchsia-300">
+                                  Dipilih: {selectedSizeEntries.map((sz) => `${sz} ×${sel.sizeQuantities?.[sz]}`).join(', ')}
+                                </span>
+                              )}
+                            </div>
                           <div className="flex flex-wrap items-center gap-1.5">
                             {sizes.map((sz) => {
                               const szQty = sel.sizeQuantities?.[sz] || 0;
@@ -596,7 +631,8 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
                             })}
                           </div>
                         </div>
-                      )}
+                        );
+                      })()}
 
                       {/* Stepper Jumlah & Subtotal */}
                       <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-slate-200/60 dark:border-slate-700/80">
@@ -845,7 +881,7 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
           >
             <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-2">
               <span className="font-bold text-xs sm:text-sm text-white truncate">
-                Desain {previewModalProduct.name}
+                {previewModalProduct.title || `Desain ${previewModalProduct.name}`}
               </span>
               <button
                 type="button"
@@ -859,7 +895,7 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
             <div className="p-2 sm:p-4 bg-[#101217] flex items-center justify-center max-h-[82vh] overflow-auto">
               <img
                 src={previewModalProduct.imageUrl}
-                alt={`Desain ${previewModalProduct.name}`}
+                alt={previewModalProduct.title || `Desain ${previewModalProduct.name}`}
                 className="max-h-[76vh] w-auto max-w-full object-contain rounded-lg"
               />
             </div>

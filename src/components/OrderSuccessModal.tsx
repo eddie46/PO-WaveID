@@ -13,6 +13,12 @@ import {
 import QRCode from 'qrcode';
 import { SimplePOOrder, WAConfig } from '../types/po';
 import { formatSimpleOrderForWA, openWhatsAppWithOrder } from '../utils/waHelper';
+import {
+  decodeQRISFromImage,
+  extractQRISInfo,
+  generateDynamicQRIS,
+  isValidQRISPayload,
+} from '../utils/qrisHelper';
 
 interface OrderSuccessModalProps {
   order: SimplePOOrder | null;
@@ -23,6 +29,7 @@ interface OrderSuccessModalProps {
   danaPhone?: string;
   danaAccountName?: string;
   qrisImageUrl?: string;
+  qrisPayload?: string;
 }
 
 export const OrderSuccessModal: React.FC<OrderSuccessModalProps> = ({
@@ -34,25 +41,92 @@ export const OrderSuccessModal: React.FC<OrderSuccessModalProps> = ({
   danaPhone,
   danaAccountName,
   qrisImageUrl,
+  qrisPayload,
 }) => {
-  if (!isOpen || !order) return null;
-
   const [copiedText, setCopiedText] = useState(false);
   const [copiedDana, setCopiedDana] = useState(false);
   const [copiedAmount, setCopiedAmount] = useState(false);
   const [copiedPO, setCopiedPO] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [dynamicQrDataUrl, setDynamicQrDataUrl] = useState<string>('');
+  const [decodedPayload, setDecodedPayload] = useState<string>('');
   const [activeView, setActiveView] = useState<'qris' | 'message'>('qris');
+  const [copiedWAToast, setCopiedWAToast] = useState(false);
 
   const DANA_PHONE = danaPhone || '-';
   const DANA_ACCOUNT_NAME = danaAccountName || '-';
-  const totalAmount =
-    order.totalPrice ??
-    order.items.reduce((acc, it) => acc + (it.subtotal || (100 * it.quantity)), 0);
 
-  // Generate QR Code on mount or order change
+  const baseAmount = order
+    ? order.totalPrice ??
+      order.items.reduce((acc, it) => acc + (it.subtotal || 100 * it.quantity), 0)
+    : 0;
+  const poDigits = order
+    ? parseInt((order.poNumber || '001').replace(/\D/g, '').slice(-3) || '1', 10)
+    : 0;
+  const finalAmount = baseAmount + poDigits;
+
+  // Resolve static QRIS payload: prefer saved qrisPayload, otherwise auto-decode from uploaded qrisImageUrl
   useEffect(() => {
-    const qrPayload = `https://link.dana.id/qr/${DANA_PHONE}?amount=${totalAmount}&po=${encodeURIComponent(order.poNumber)}`;
+    if (!isOpen) return;
+    if (isValidQRISPayload(qrisPayload)) {
+      setDecodedPayload(qrisPayload!.trim());
+      return;
+    }
+    if (!qrisImageUrl) {
+      setDecodedPayload('');
+      return;
+    }
+    let cancelled = false;
+    decodeQRISFromImage(qrisImageUrl).then((found) => {
+      if (!cancelled) {
+        setDecodedPayload(found || '');
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, qrisPayload, qrisImageUrl]);
+
+  const activeStaticPayload = isValidQRISPayload(qrisPayload)
+    ? qrisPayload!.trim()
+    : isValidQRISPayload(decodedPayload)
+    ? decodedPayload.trim()
+    : '';
+  const dynamicQrisString =
+    order && activeStaticPayload && finalAmount > 0
+      ? generateDynamicQRIS(activeStaticPayload, finalAmount)
+      : null;
+  const qrisMerchantInfo = activeStaticPayload ? extractQRISInfo(activeStaticPayload) : null;
+
+  // Generate Dynamic QRIS barcode image when valid EMVCo payload is available
+  useEffect(() => {
+    if (!isOpen || !dynamicQrisString) {
+      setDynamicQrDataUrl('');
+      return;
+    }
+    let cancelled = false;
+    QRCode.toDataURL(dynamicQrisString, {
+      width: 360,
+      margin: 2,
+      color: {
+        dark: '#0f172a',
+        light: '#ffffff',
+      },
+      errorCorrectionLevel: 'M',
+    })
+      .then((url) => {
+        if (!cancelled) setDynamicQrDataUrl(url);
+      })
+      .catch((err) => console.error('Error generating Dynamic QRIS:', err));
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, dynamicQrisString]);
+
+  // Fallback QR Code (DANA link) when no static QRIS image/payload exists
+  useEffect(() => {
+    if (!isOpen || !order) return;
+    const qrPayload = `https://link.dana.id/qr/${DANA_PHONE}?amount=${finalAmount}&po=${encodeURIComponent(order.poNumber)}`;
 
     QRCode.toDataURL(qrPayload, {
       width: 320,
@@ -65,7 +139,9 @@ export const OrderSuccessModal: React.FC<OrderSuccessModalProps> = ({
     })
       .then((url) => setQrDataUrl(url))
       .catch((err) => console.error('Error generating QR code:', err));
-  }, [order.poNumber, totalAmount, DANA_PHONE]);
+  }, [isOpen, order?.poNumber, finalAmount, DANA_PHONE]);
+
+  if (!isOpen || !order) return null;
 
   const waText = formatSimpleOrderForWA(order, DANA_PHONE);
   const waRoute = openWhatsAppWithOrder(order, config, DANA_PHONE);
@@ -83,7 +159,7 @@ export const OrderSuccessModal: React.FC<OrderSuccessModalProps> = ({
   };
 
   const handleCopyAmount = () => {
-    navigator.clipboard.writeText(totalAmount.toString());
+    navigator.clipboard.writeText(finalAmount.toString());
     setCopiedAmount(true);
     setTimeout(() => setCopiedAmount(false), 2500);
   };
@@ -94,8 +170,6 @@ export const OrderSuccessModal: React.FC<OrderSuccessModalProps> = ({
     setCopiedPO(true);
     setTimeout(() => setCopiedPO(false), 2500);
   };
-
-  const [copiedWAToast, setCopiedWAToast] = useState(false);
 
   const handleOpenWhatsApp = () => {
     try {
@@ -109,11 +183,13 @@ export const OrderSuccessModal: React.FC<OrderSuccessModalProps> = ({
   };
 
   const handleDownloadQR = () => {
-    const targetUrl = qrisImageUrl || qrDataUrl;
+    const targetUrl = dynamicQrDataUrl || qrisImageUrl || qrDataUrl;
     if (!targetUrl) return;
     const link = document.createElement('a');
     link.href = targetUrl;
-    link.download = `Barcode-QRIS-${DANA_PHONE}-PO-${order.poNumber}.png`;
+    link.download = dynamicQrDataUrl
+      ? `QRIS-Dinamis-${order.poNumber}-Rp${finalAmount}.png`
+      : `Barcode-QRIS-${DANA_PHONE}-PO-${order.poNumber}.png`;
     link.click();
   };
 
@@ -232,24 +308,47 @@ export const OrderSuccessModal: React.FC<OrderSuccessModalProps> = ({
                     </div>
 
                     {/* QR Image */}
-                    <div className="my-2 p-1 bg-white rounded-lg border border-slate-200/80 flex flex-col items-center">
-                      {qrisImageUrl ? (
+                    <div className="my-2 p-1.5 bg-white rounded-lg border border-slate-200/80 flex flex-col items-center">
+                      {dynamicQrDataUrl ? (
+                        <div className="space-y-1.5 text-center">
+                          <img
+                            src={dynamicQrDataUrl}
+                            alt={`QRIS Dinamis Rp ${finalAmount.toLocaleString('id-ID')}`}
+                            className="w-48 sm:w-52 h-48 sm:h-52 object-contain rounded mx-auto"
+                          />
+                          <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[10px] font-extrabold text-emerald-700">
+                            <CheckCircle2 className="w-3 h-3 text-emerald-600 shrink-0" />
+                            <span>QRIS Dinamis · Otomatis Rp {finalAmount.toLocaleString('id-ID')}</span>
+                          </div>
+                          {qrisMerchantInfo?.merchantName && (
+                            <span className="text-[9px] font-semibold text-slate-500 block uppercase">
+                              {qrisMerchantInfo.merchantName}
+                              {qrisMerchantInfo.merchantCity ? ` • ${qrisMerchantInfo.merchantCity}` : ''}
+                            </span>
+                          )}
+                        </div>
+                      ) : qrisImageUrl ? (
                         <div className="space-y-1 text-center">
                           <img
                             src={qrisImageUrl}
                             alt={`Barcode QRIS Asli Toko - ${DANA_PHONE}`}
                             className="w-48 sm:w-56 h-auto max-h-64 object-contain rounded shadow-xs"
                           />
-                          <span className="text-[9px] font-bold text-emerald-600 block">
-                            ✓ Barcode QRIS Resmi Toko (All-Bank / E-Wallet)
+                          <span className="inline-block px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-[9px] font-bold text-amber-800">
+                            QRIS Statis · Ketik nominal Rp {finalAmount.toLocaleString('id-ID')}
                           </span>
                         </div>
                       ) : qrDataUrl ? (
-                        <img
-                          src={qrDataUrl}
-                          alt={`QRIS DANA ${DANA_PHONE}`}
-                          className="w-36 sm:w-44 h-36 sm:h-44 object-contain rounded"
-                        />
+                        <div className="space-y-1 text-center">
+                          <img
+                            src={qrDataUrl}
+                            alt={`QRIS DANA ${DANA_PHONE}`}
+                            className="w-36 sm:w-44 h-36 sm:h-44 object-contain rounded mx-auto"
+                          />
+                          <span className="inline-block px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-[9px] font-bold text-amber-800">
+                            QR Link DANA · Ketik nominal Rp {finalAmount.toLocaleString('id-ID')}
+                          </span>
+                        </div>
                       ) : (
                         <div className="w-36 h-36 flex items-center justify-center bg-slate-100 text-slate-400">
                           Memuat Barcode...
@@ -266,7 +365,7 @@ export const OrderSuccessModal: React.FC<OrderSuccessModalProps> = ({
                         Nomor DANA: <span className="font-mono text-blue-600 font-extrabold">{DANA_PHONE}</span>
                       </div>
                       <div className="text-[8px] sm:text-[9px] text-slate-500 leading-tight">
-                        Transfer via DANA, GoPay, OVO, atau m-Banking
+                        Scan via BCA, Mandiri, BRI, DANA, GoPay, OVO, atau ShopeePay
                       </div>
                     </div>
                   </div>
@@ -278,7 +377,7 @@ export const OrderSuccessModal: React.FC<OrderSuccessModalProps> = ({
                     className="inline-flex items-center gap-1.5 text-[10px] font-medium text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 bg-white dark:bg-slate-800 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 shadow-2xs transition-colors cursor-pointer"
                   >
                     <Download className="w-3 h-3" />
-                    <span>Download Barcode DANA (.PNG)</span>
+                    <span>{dynamicQrDataUrl ? 'Download QRIS Dinamis (.PNG)' : 'Download Barcode DANA (.PNG)'}</span>
                   </button>
                 </div>
 
@@ -323,12 +422,10 @@ export const OrderSuccessModal: React.FC<OrderSuccessModalProps> = ({
                         <span>Total Bayar</span>
                       </div>
                       <div className="font-mono font-bold text-xs sm:text-sm text-emerald-700 dark:text-emerald-400 mt-1">
-                        {(() => {
-                          const basePrice = order.totalPrice ?? order.items.reduce((acc, it) => acc + (it.subtotal || (100 * it.quantity)), 0);
-                          const poDigits = parseInt(order.poNumber.replace(/\D/g, '').slice(-3) || '1', 10);
-                          const finalSum = basePrice + poDigits;
-                          return `Rp ${finalSum.toLocaleString('id-ID')}`;
-                        })()}
+                        Rp {finalAmount.toLocaleString('id-ID')}
+                      </div>
+                      <div className="text-[9px] font-mono text-slate-500 dark:text-slate-400">
+                        (Rp {baseAmount.toLocaleString('id-ID')} + {poDigits.toString().padStart(3, '0')})
                       </div>
                     </div>
                     <button
@@ -372,8 +469,16 @@ export const OrderSuccessModal: React.FC<OrderSuccessModalProps> = ({
                   </div>
                   <ol className="list-decimal list-inside space-y-1 text-slate-600 dark:text-slate-400">
                     <li>Scan QRIS di atas atau transfer via DANA ke <strong>{DANA_PHONE}</strong>.</li>
-                    <li>Masukkan nominal tagihan: <strong>Rp {totalAmount.toLocaleString('id-ID')}</strong>.</li>
-                    <li>Klik <strong>"Kirim Konfirmasi ke WhatsApp"</strong> di bawah untuk mengirim data pesanan ke admin toko.</li>
+                    {dynamicQrDataUrl ? (
+                      <li>
+                        Nominal tagihan <strong>Rp {finalAmount.toLocaleString('id-ID')}</strong> akan <strong>terisi otomatis</strong> saat scan QRIS (sudah termasuk kode unik PO).
+                      </li>
+                    ) : (
+                      <li>
+                        Masukkan nominal tagihan persis: <strong>Rp {finalAmount.toLocaleString('id-ID')}</strong>.
+                      </li>
+                    )}
+                    <li>Klik <strong>&quot;Kirim Konfirmasi ke WhatsApp&quot;</strong> di bawah untuk mengirim data pesanan ke admin toko.</li>
                   </ol>
                 </div>
               </>

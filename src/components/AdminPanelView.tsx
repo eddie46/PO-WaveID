@@ -59,6 +59,14 @@ import {
 } from 'lucide-react';
 import { openPaidWhatsAppInvite } from '../utils/waHelper';
 import { compressImage } from '../utils/imageHelper';
+import {
+  decodeQRFromImageDetailed,
+  extractQRISInfo,
+  generateDynamicQRIS,
+  isValidQRISPayload,
+} from '../utils/qrisHelper';
+import kaosWaveDesignImg from '../../public/assets/aistudio/1797393787163_e28737d1.jpg';
+import kaosSizeChartImg from '../../public/assets/aistudio/UKURAN_KAOS_1ea0a507.jpeg';
 import QRCode from 'qrcode';
 import {
   AdminStoreConfig,
@@ -193,6 +201,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const [formData, setFormData] = useState<AdminStoreConfig>(config);
   const [formWA, setFormWA] = useState<WAConfig>(waConfig);
   const [sizeInputDrafts, setSizeInputDrafts] = useState<Record<string, string>>({});
+  const [uploadingProductImageId, setUploadingProductImageId] = useState<string | null>(null);
   const [isDirtySettings, setIsDirtySettings] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [previewQrUrl, setPreviewQrUrl] = useState<string>('');
@@ -662,6 +671,12 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               incomingDana?.danaPhone !== undefined
                 ? String(incomingDana.danaPhone).replace(/^'+/, '')
                 : formData.danaPhone,
+            qrisPayload:
+              incomingDana?.qrisPayload ||
+              data.settings?.danaConfig_v2?.qrisPayload ||
+              data.settings?.adminConfig?.qrisPayload ||
+              formData.qrisPayload ||
+              '',
             products: Array.isArray(data.products) && data.products.length > 0 ? data.products : formData.products,
           };
           setIsDirtySettings(false);
@@ -710,11 +725,31 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       setIsUploadingQRIS(true);
       setQrisUploadMsg(null);
       try {
-        const compressed = await compressImage(file, 900, 0.8);
-        setFormData((prev) => ({ ...prev, qrisImageUrl: compressed }));
+        const [compressed, decodedRes] = await Promise.all([
+          compressImage(file, 900, 0.8),
+          decodeQRFromImageDetailed(file),
+        ]);
+        setFormData((prev) => ({
+          ...prev,
+          qrisImageUrl: compressed,
+          qrisPayload: decodedRes.qrisPayload || prev.qrisPayload || '',
+        }));
         setIsDirtySettings(true);
         setSavedSuccess(false);
-        setQrisUploadMsg('Foto Barcode QRIS berhasil dimuat! Klik "Simpan Semua Pengaturan" di bawah untuk mengaktifkan.');
+        if (decodedRes.qrisPayload) {
+          const info = extractQRISInfo(decodedRes.qrisPayload);
+          setQrisUploadMsg(
+            `✓ QRIS Dinamis aktif${info.merchantName ? ` (${info.merchantName})` : ''}! Nominal PO akan otomatis terisi saat pembeli scan. Klik "Simpan Semua Pengaturan" di bawah.`
+          );
+        } else if (decodedRes.isDanaPersonal) {
+          setQrisUploadMsg(
+            '⚠️ Foto terbaca sebagai QR DANA Personal (link.dana.id), bukan QRIS Merchant. QR DANA Personal tidak mendukung nominal otomatis — gunakan QRIS Merchant (DANA Bisnis / GoPay Merchant / QRIS Bank yang diawali 000201...) agar nominal otomatis muncul.'
+          );
+        } else {
+          setQrisUploadMsg(
+            '⚠️ Foto QRIS dimuat, namun kode QR belum terbaca otomatis. Crop bagian kotak QR-nya lalu unggah ulang, atau tempel kode string QRIS statis (000201...) pada kolom di bawah agar nominal terisi otomatis.'
+          );
+        }
       } catch (err: any) {
         alert('Gagal memproses foto QRIS: ' + (err.message || 'Error'));
       } finally {
@@ -723,12 +758,65 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     }
   };
 
+  const handleScanExistingQRISImage = async () => {
+    if (!formData.qrisImageUrl) return;
+    setIsUploadingQRIS(true);
+    setQrisUploadMsg(null);
+    try {
+      const decodedRes = await decodeQRFromImageDetailed(formData.qrisImageUrl);
+      if (decodedRes.qrisPayload) {
+        const info = extractQRISInfo(decodedRes.qrisPayload);
+        setFormData((prev) => ({ ...prev, qrisPayload: decodedRes.qrisPayload || '' }));
+        setIsDirtySettings(true);
+        setSavedSuccess(false);
+        setQrisUploadMsg(
+          `✓ Berhasil mendeteksi QRIS Dinamis${info.merchantName ? ` (${info.merchantName})` : ''}! Klik "Simpan Semua Pengaturan" di bawah.`
+        );
+      } else if (decodedRes.isDanaPersonal) {
+        setQrisUploadMsg(
+          '⚠️ Foto yang terpasang adalah QR DANA Personal (link.dana.id), bukan QRIS Merchant. Untuk nominal otomatis, silakan unggah QRIS Merchant (DANA Bisnis / GoPay Merchant / QRIS Bank).'
+        );
+      } else {
+        setQrisUploadMsg(
+          '⚠️ Kode QR pada foto lama belum terbaca jelas (terkompres). Silakan klik "Ganti Foto QRIS" dengan foto/screenshot QRIS Merchant yang tajam, atau tempel string QRIS statis (000201...) di bawah.'
+        );
+      }
+    } finally {
+      setIsUploadingQRIS(false);
+    }
+  };
+
   const handleRemoveQRISImage = () => {
-    if (confirm('Hapus foto Barcode QRIS dari toko?')) {
-      setFormData((prev) => ({ ...prev, qrisImageUrl: '' }));
+    if (confirm('Hapus foto Barcode QRIS & data QRIS Dinamis dari toko?')) {
+      setFormData((prev) => ({ ...prev, qrisImageUrl: '', qrisPayload: '' }));
       setIsDirtySettings(true);
       setSavedSuccess(false);
       setQrisUploadMsg(null);
+    }
+  };
+
+  const handleProductImageUpload = async (
+    idx: number,
+    prodId: string,
+    e: React.ChangeEvent<HTMLInputElement>,
+    field: 'imageUrl' | 'sizeChartImageUrl' = 'imageUrl'
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      alert('Harap pilih file gambar (JPG, PNG, atau WEBP).');
+      return;
+    }
+    const uploadKey = `${prodId}:${field}`;
+    setUploadingProductImageId(uploadKey);
+    try {
+      const compressed = await compressImage(file, 750, 0.72);
+      handleProductChange(idx, field, compressed);
+    } catch (err: any) {
+      alert('Gagal memproses gambar produk: ' + (err?.message || 'Error'));
+    } finally {
+      setUploadingProductImageId(null);
     }
   };
 
@@ -847,25 +935,34 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     }
   }, [waConfig, isDirtySettings]);
 
-  // Generate QR preview for DANA account
+  // Generate QR preview for Admin (real scannable Dynamic QRIS Rp 10.001 when qrisPayload is valid)
   useEffect(() => {
+    const dynamicTestPayload =
+      formData.qrisPayload && isValidQRISPayload(formData.qrisPayload)
+        ? generateDynamicQRIS(formData.qrisPayload, 10001)
+        : null;
     const danaPhone = formData.danaPhone || '';
-    if (!danaPhone) {
+    const samplePayload =
+      dynamicTestPayload ||
+      (danaPhone ? `https://link.dana.id/qr/${danaPhone}?amount=10001&desc=ADMIN_PREVIEW` : '');
+
+    if (!samplePayload) {
       setPreviewQrUrl('');
       return;
     }
-    const samplePayload = `https://link.dana.id/qr/${danaPhone}?amount=200&desc=ADMIN_PREVIEW`;
+
     QRCode.toDataURL(samplePayload, {
-      width: 200,
-      margin: 1,
+      width: 240,
+      margin: 2,
       color: {
         dark: '#0f172a',
         light: '#ffffff',
       },
+      errorCorrectionLevel: 'M',
     })
       .then((url) => setPreviewQrUrl(url))
       .catch((err) => console.error('QR preview error:', err));
-  }, [formData.danaPhone]);
+  }, [formData.danaPhone, formData.qrisPayload]);
 
   // Export orders to CSV file directly
   const handleExportCSV = () => {
@@ -3687,6 +3784,187 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                         placeholder="Kosongkan jika tanpa ukuran, atau isi: S, M, L, XL, XXL"
                       />
                     </div>
+
+                    {/* Upload / Ganti Gambar Desain Produk */}
+                    {(() => {
+                      const isDefaultKaos =
+                        isMerch &&
+                        (prod.id === 'kaos_waveid' || (prod.name || '').toLowerCase().includes('kaos'));
+                      const isCustomUploaded = Boolean(
+                        prod.imageUrl &&
+                          (prod.imageUrl.startsWith('data:image/') ||
+                            prod.imageUrl.startsWith('http://') ||
+                            prod.imageUrl.startsWith('https://'))
+                      );
+                      const displayImg = prod.imageUrl || (isDefaultKaos ? kaosWaveDesignImg : '');
+                      const isUploadingThis = uploadingProductImageId === `${prod.id}:imageUrl`;
+                      const hasSizes = Array.isArray(prod.sizes) && prod.sizes.length > 0;
+                      const isCustomChart = Boolean(
+                        prod.sizeChartImageUrl &&
+                          (prod.sizeChartImageUrl.startsWith('data:image/') ||
+                            prod.sizeChartImageUrl.startsWith('http://') ||
+                            prod.sizeChartImageUrl.startsWith('https://'))
+                      );
+                      const displayChart =
+                        prod.sizeChartImageUrl || (isDefaultKaos ? kaosSizeChartImg : '');
+                      const isUploadingChart =
+                        uploadingProductImageId === `${prod.id}:sizeChartImageUrl`;
+
+                      return (
+                        <div className="pt-1 border-t border-slate-200/70 dark:border-slate-700/70 space-y-3">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1.5">
+                              Gambar Desain Produk (Opsional):
+                            </label>
+                            <div className="flex items-center gap-3">
+                              {displayImg ? (
+                                <div className="relative w-14 h-14 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-900 shrink-0">
+                                  <img
+                                    src={displayImg}
+                                    alt={prod.name}
+                                    className="w-full h-full object-cover"
+                                  />
+                                  {!isCustomUploaded && isDefaultKaos && (
+                                    <span className="absolute bottom-0 inset-x-0 bg-slate-900/75 text-white text-[8px] font-bold text-center py-0.5">
+                                      Default
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                <div className="w-14 h-14 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 flex items-center justify-center text-slate-400 shrink-0">
+                                  <Camera className="w-5 h-5" />
+                                </div>
+                              )}
+
+                              <div className="flex-1 min-w-0 space-y-1">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <label
+                                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                                      isUploadingThis
+                                        ? 'bg-slate-200 dark:bg-slate-700 text-slate-500 cursor-wait'
+                                        : 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-2xs'
+                                    }`}
+                                  >
+                                    {isUploadingThis ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                      <Upload className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>
+                                      {isUploadingThis
+                                        ? 'Memproses...'
+                                        : displayImg
+                                        ? 'Ganti Gambar'
+                                        : 'Upload Gambar'}
+                                    </span>
+                                    <input
+                                      type="file"
+                                      accept="image/*"
+                                      disabled={isUploadingThis}
+                                      onChange={(e) => handleProductImageUpload(idx, prod.id, e, 'imageUrl')}
+                                      className="hidden"
+                                    />
+                                  </label>
+
+                                  {isCustomUploaded && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleProductChange(idx, 'imageUrl', '')}
+                                      className="px-2 py-1.5 rounded-lg text-[11px] font-semibold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 border border-rose-200 dark:border-rose-900 inline-flex items-center gap-1 cursor-pointer"
+                                      title={isDefaultKaos ? 'Kembalikan ke desain kaos bawaan' : 'Hapus gambar produk'}
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                      <span>{isDefaultKaos ? 'Reset Default' : 'Hapus'}</span>
+                                    </button>
+                                  )}
+                                </div>
+                                <p className="text-[10px] text-slate-400 leading-tight">
+                                  JPG/PNG/WEBP, otomatis dikompres &amp; disinkronkan ke Google Sheets setelah disimpan.
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Upload / Ganti Gambar Panduan Ukuran (hanya untuk produk dengan varian ukuran) */}
+                          {hasSizes && (
+                            <div className="pt-2 border-t border-slate-200/60 dark:border-slate-700/60">
+                              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1.5">
+                                Gambar Panduan Ukuran / Size Chart (Opsional):
+                              </label>
+                              <div className="flex items-center gap-3">
+                                {displayChart ? (
+                                  <div className="relative w-14 h-14 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-100 shrink-0">
+                                    <img
+                                      src={displayChart}
+                                      alt={`Size Chart ${prod.name}`}
+                                      className="w-full h-full object-cover"
+                                    />
+                                    {!isCustomChart && isDefaultKaos && (
+                                      <span className="absolute bottom-0 inset-x-0 bg-slate-900/75 text-white text-[8px] font-bold text-center py-0.5">
+                                        Default
+                                      </span>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <div className="w-14 h-14 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 flex items-center justify-center text-slate-400 shrink-0">
+                                    <Camera className="w-5 h-5" />
+                                  </div>
+                                )}
+
+                                <div className="flex-1 min-w-0 space-y-1">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <label
+                                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                                        isUploadingChart
+                                          ? 'bg-slate-200 dark:bg-slate-700 text-slate-500 cursor-wait'
+                                          : 'bg-slate-700 hover:bg-slate-800 dark:bg-slate-600 dark:hover:bg-slate-500 text-white shadow-2xs'
+                                      }`}
+                                    >
+                                      {isUploadingChart ? (
+                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                      ) : (
+                                        <Upload className="w-3.5 h-3.5" />
+                                      )}
+                                      <span>
+                                        {isUploadingChart
+                                          ? 'Memproses...'
+                                          : displayChart
+                                          ? 'Ganti Size Chart'
+                                          : 'Upload Size Chart'}
+                                      </span>
+                                      <input
+                                        type="file"
+                                        accept="image/*"
+                                        disabled={isUploadingChart}
+                                        onChange={(e) =>
+                                          handleProductImageUpload(idx, prod.id, e, 'sizeChartImageUrl')
+                                        }
+                                        className="hidden"
+                                      />
+                                    </label>
+
+                                    {isCustomChart && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleProductChange(idx, 'sizeChartImageUrl', '')}
+                                        className="px-2 py-1.5 rounded-lg text-[11px] font-semibold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/50 hover:bg-rose-100 dark:hover:bg-rose-900/60 border border-rose-200 dark:border-rose-900 inline-flex items-center gap-1 cursor-pointer"
+                                        title={isDefaultKaos ? 'Kembalikan ke tabel ukuran bawaan' : 'Hapus tabel ukuran'}
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                        <span>{isDefaultKaos ? 'Reset Default' : 'Hapus'}</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                  <p className="text-[10px] text-slate-400 leading-tight">
+                                    Muncul di tombol &quot;Panduan Ukuran&quot; tepat di samping pilihan ukuran pembeli.
+                                  </p>
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
               );
@@ -3848,11 +4126,90 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                         Klik untuk Unggah Foto Barcode QRIS Asli
                       </div>
                       <p className="text-[10px] text-slate-400 mt-0.5">
-                        Format PNG, JPG, WEBP (Bisa di-scan oleh BCA, Mandiri, BRI, GoPay, OVO, ShopeePay, DANA)
+                        Format PNG, JPG, WEBP — otomatis membaca kode QRIS agar nominal PO langsung terisi otomatis
                       </p>
                     </div>
                   </div>
                 )}
+
+                {/* Dynamic QRIS Status & Payload Control */}
+                {(() => {
+                  const qrisInfo = extractQRISInfo(formData.qrisPayload);
+                  const hasValidPayload = qrisInfo.valid;
+                  return (
+                    <div className="p-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/60 space-y-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="text-[11px] font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                          <QrCode className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />
+                          <span>QRIS Dinamis (Nominal Otomatis sesuai Total PO)</span>
+                        </span>
+                        {hasValidPayload ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                            ✓ Aktif{qrisInfo.merchantName ? ` · ${qrisInfo.merchantName}` : ''}
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-200/80 text-slate-600 dark:bg-slate-800 dark:text-slate-400">
+                            Belum Aktif (QRIS Statis)
+                          </span>
+                        )}
+                      </div>
+
+                      {!hasValidPayload && formData.qrisImageUrl && (
+                        <button
+                          type="button"
+                          onClick={handleScanExistingQRISImage}
+                          disabled={isUploadingQRIS}
+                          className="px-3 py-1.5 rounded-lg text-[11px] font-bold text-white bg-indigo-600 hover:bg-indigo-700 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          {isUploadingQRIS ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <QrCode className="w-3.5 h-3.5" />
+                          )}
+                          <span>Deteksi Otomatis dari Foto QRIS yang Sudah Ada</span>
+                        </button>
+                      )}
+
+                      <div>
+                        <label className="block text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
+                          Kode String QRIS Statis (otomatis terisi saat upload foto QRIS, atau tempel manual di sini):
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            value={formData.qrisPayload || ''}
+                            onChange={(e) => {
+                              setFormData({ ...formData, qrisPayload: e.target.value.trim() });
+                              setIsDirtySettings(true);
+                              setSavedSuccess(false);
+                            }}
+                            placeholder="00020101021126..."
+                            className="flex-1 min-w-0 px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-mono text-[10px] text-slate-800 dark:text-slate-200 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                          />
+                          {formData.qrisPayload && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFormData({ ...formData, qrisPayload: '' });
+                                setIsDirtySettings(true);
+                                setSavedSuccess(false);
+                              }}
+                              className="px-2 py-1.5 rounded-lg text-[10px] font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 border border-rose-200 dark:border-rose-900 cursor-pointer shrink-0"
+                              title="Hapus string QRIS Dinamis"
+                            >
+                              Reset
+                            </button>
+                          )}
+                        </div>
+                        {formData.qrisPayload && !isValidQRISPayload(formData.qrisPayload) && (
+                          <p className="text-[10px] text-rose-600 dark:text-rose-400 mt-1">
+                            Format string QRIS belum valid (harus berawalan 000201... sesuai standar QRIS Bank Indonesia).
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {qrisUploadMsg && (
                   <p className="text-[11px] text-emerald-600 dark:text-emerald-400 font-semibold bg-emerald-50 dark:bg-emerald-950/40 p-2 rounded-lg border border-emerald-200 dark:border-emerald-800">
@@ -3865,17 +4222,19 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             {/* Live QRIS Card Preview for Admin */}
             <div className="bg-slate-50 dark:bg-slate-850/80 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700/80 flex flex-col items-center text-center justify-center">
               <div className="text-[10px] uppercase font-bold text-slate-400 mb-2">
-                Pratinjau QRIS DANA
+                {isValidQRISPayload(formData.qrisPayload)
+                  ? 'Tes Scan QRIS Dinamis (Rp 10.001)'
+                  : 'Pratinjau QR DANA'}
               </div>
               <div className="p-2 bg-white rounded-lg border border-slate-200 shadow-2xs">
                 {previewQrUrl ? (
                   <img
                     src={previewQrUrl}
                     alt="Preview QRIS"
-                    className="w-28 h-28 object-contain rounded"
+                    className="w-32 h-32 object-contain rounded"
                   />
                 ) : (
-                  <div className="w-28 h-28 flex items-center justify-center text-slate-400 text-[10px]">
+                  <div className="w-32 h-32 flex items-center justify-center text-slate-400 text-[10px]">
                     Memuat...
                   </div>
                 )}
@@ -3883,9 +4242,15 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               <div className="text-[11px] font-mono font-bold text-slate-700 dark:text-slate-300 mt-2">
                 {formData.danaPhone || 'Belum diatur'}
               </div>
-              <div className="text-[9px] text-emerald-600 font-medium">
-                Siap di-scan oleh pembeli
-              </div>
+              {isValidQRISPayload(formData.qrisPayload) ? (
+                <div className="text-[9px] text-emerald-600 dark:text-emerald-400 font-bold mt-0.5">
+                  ✓ Coba scan — harus muncul Rp 10.001
+                </div>
+              ) : (
+                <div className="text-[9px] text-amber-600 dark:text-amber-400 font-medium mt-0.5">
+                  QRIS Dinamis belum aktif
+                </div>
+              )}
             </div>
           </div>
         </div>

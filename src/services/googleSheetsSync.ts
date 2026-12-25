@@ -180,6 +180,35 @@ export async function fetchAllDataFromSheets(scope: POScope = 'pcb') {
     }
     res.orders = Array.from(byId.values());
   }
+
+  // Hydrate product imageUrl & sizeChartImageUrl from per-product Settings keys
+  if (Array.isArray(res.products) && res.settings && typeof res.settings === 'object') {
+    res.products = res.products.map((prod: ProductSetting) => {
+      if (!prod || !prod.id) return prod;
+      const settingImg = res.settings[`product_img_${prod.id}`];
+      const effectiveImg =
+        prod.imageUrl && String(prod.imageUrl).trim()
+          ? String(prod.imageUrl)
+          : typeof settingImg === 'string' && settingImg.trim()
+          ? settingImg
+          : prod.imageUrl;
+
+      const settingSizeChart = res.settings[`product_sizechart_${prod.id}`];
+      const effectiveSizeChart =
+        prod.sizeChartImageUrl && String(prod.sizeChartImageUrl).trim()
+          ? String(prod.sizeChartImageUrl)
+          : typeof settingSizeChart === 'string' && settingSizeChart.trim()
+          ? settingSizeChart
+          : prod.sizeChartImageUrl;
+
+      return {
+        ...prod,
+        ...(effectiveImg ? { imageUrl: effectiveImg } : {}),
+        ...(effectiveSizeChart ? { sizeChartImageUrl: effectiveSizeChart } : {}),
+      };
+    });
+  }
+
   return res;
 }
 
@@ -200,7 +229,11 @@ export async function deleteExpenseFromSheets(id: string, scope: POScope = 'pcb'
 }
 
 export async function saveProductsToSheets(products: ProductSetting[], scope: POScope = 'pcb') {
-  return await callGsAction('saveProducts', { data: products }, scope);
+  const sanitized = (products || []).map((p) => ({
+    ...p,
+    imageUrl: p.imageUrl && p.imageUrl.length <= 45000 ? p.imageUrl : '',
+  }));
+  return await callGsAction('saveProducts', { data: sanitized }, scope);
 }
 
 export async function saveDanaConfigToSheets(config: AdminStoreConfig, scope: POScope = 'pcb') {
@@ -213,6 +246,7 @@ export async function saveDanaConfigToSheets(config: AdminStoreConfig, scope: PO
         autoDeductStock: config.autoDeductStock !== false,
         qrisImageUrl:
           config.qrisImageUrl && config.qrisImageUrl.length <= 45000 ? config.qrisImageUrl : '',
+        qrisPayload: config.qrisPayload ? String(config.qrisPayload).trim() : '',
       },
     },
     scope

@@ -162,6 +162,7 @@ export interface ProductSetting {
   description: string;
   sizes?: string[];
   imageUrl?: string;
+  sizeChartImageUrl?: string;
   preview3dUrl?: string;
 }
 
@@ -171,6 +172,7 @@ export interface AdminStoreConfig {
   danaAccountName: string;
   autoDeductStock: boolean;
   qrisImageUrl?: string;
+  qrisPayload?: string;
   googleSheetsUrl?: string;
 }
 

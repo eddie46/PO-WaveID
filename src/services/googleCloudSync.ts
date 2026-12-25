@@ -90,6 +90,13 @@ export function subscribeToOrders(
           cloudAdmin?.qrisImageUrl !== undefined && cloudAdmin.qrisImageUrl !== ''
             ? String(cloudAdmin.qrisImageUrl)
             : currentAdmin.qrisImageUrl || cloudAdmin?.qrisImageUrl || '',
+        qrisPayload:
+          cloudAdmin?.qrisPayload !== undefined && cloudAdmin.qrisPayload !== ''
+            ? String(cloudAdmin.qrisPayload)
+            : data.settings?.danaConfig_v2?.qrisPayload ||
+              data.settings?.adminConfig?.qrisPayload ||
+              currentAdmin.qrisPayload ||
+              '',
         autoDeductStock:
           cloudAdmin?.autoDeductStock !== undefined
             ? Boolean(cloudAdmin.autoDeductStock)
@@ -174,13 +181,31 @@ export async function saveAdminConfigCloud(
   config: AdminStoreConfig,
   scope: POScope = 'pcb'
 ): Promise<AdminStoreConfig> {
+  const prevLocal = simpleStorage.getAdminConfig(scope);
+  const prevImgById = new Map<string, string>();
+  const prevChartById = new Map<string, string>();
+  (prevLocal.products || []).forEach((p) => {
+    if (p?.id && p.imageUrl) prevImgById.set(p.id, p.imageUrl);
+    if (p?.id && p.sizeChartImageUrl) prevChartById.set(p.id, p.sizeChartImageUrl);
+  });
+
   isSavingByScope[scope] = true;
   lastSavedAtByScope[scope] = Date.now();
   simpleStorage.saveAdminConfig(config, scope);
   try {
     if (isSheetsActive()) {
+      // Keep combined adminConfig JSON safely under Google Sheets 50,000-char cell limit by stripping base64 product images here
+      const lightweightProducts = (config.products || []).map((p) => ({
+        ...p,
+        imageUrl: p.imageUrl && p.imageUrl.startsWith('data:image/') ? '' : p.imageUrl || '',
+        sizeChartImageUrl:
+          p.sizeChartImageUrl && p.sizeChartImageUrl.startsWith('data:image/')
+            ? ''
+            : p.sizeChartImageUrl || '',
+      }));
       const safeSheetConfig: AdminStoreConfig = {
         ...config,
+        products: lightweightProducts,
         qrisImageUrl:
           config.qrisImageUrl && config.qrisImageUrl.length > 45000 ? '' : config.qrisImageUrl,
       };
@@ -192,12 +217,44 @@ export async function saveAdminConfigCloud(
           danaAccountName: safeSheetConfig.danaAccountName || '',
           autoDeductStock: safeSheetConfig.autoDeductStock !== false,
           qrisImageUrl: safeSheetConfig.qrisImageUrl || '',
+          qrisPayload: safeSheetConfig.qrisPayload || '',
         },
         scope
       );
       await saveSettingToSheets('adminConfig', safeSheetConfig, scope);
       if (config.products) {
         await saveProductsToSheets(config.products, scope);
+        // Also persist each uploaded/custom product image & size chart in its own Settings cell
+        for (const p of config.products) {
+          if (!p?.id) continue;
+          const img = p.imageUrl || '';
+          const isCustomCloudImg =
+            (img.startsWith('data:image/') || img.startsWith('http://') || img.startsWith('https://')) &&
+            img.length <= 45000;
+          const prevImg = prevImgById.get(p.id) || '';
+          const hadCustomCloudImg =
+            prevImg.startsWith('data:image/') || prevImg.startsWith('http://') || prevImg.startsWith('https://');
+          if (isCustomCloudImg) {
+            await saveSettingToSheets(`product_img_${p.id}`, img, scope);
+          } else if (!img && hadCustomCloudImg) {
+            await saveSettingToSheets(`product_img_${p.id}`, '', scope);
+          }
+
+          const chart = p.sizeChartImageUrl || '';
+          const isCustomCloudChart =
+            (chart.startsWith('data:image/') || chart.startsWith('http://') || chart.startsWith('https://')) &&
+            chart.length <= 45000;
+          const prevChart = prevChartById.get(p.id) || '';
+          const hadCustomCloudChart =
+            prevChart.startsWith('data:image/') ||
+            prevChart.startsWith('http://') ||
+            prevChart.startsWith('https://');
+          if (isCustomCloudChart) {
+            await saveSettingToSheets(`product_sizechart_${p.id}`, chart, scope);
+          } else if (!chart && hadCustomCloudChart) {
+            await saveSettingToSheets(`product_sizechart_${p.id}`, '', scope);
+          }
+        }
       }
     }
   } finally {

@@ -34,17 +34,17 @@ function ensureScopeSheets(ss, cfg) {
     s.setFrozenRows(1);
   }
 
-  // 1. Tabel Pengaturan Harga, Stok & Varian Ukuran Barang Katalog
+  // 1. Tabel Pengaturan Harga, Stok, Varian Ukuran & Gambar Produk Katalog
   if (!ss.getSheetByName(cfg.products)) {
     const s = ss.insertSheet(cfg.products);
-    s.appendRow(['id', 'name', 'price', 'stock', 'maxPerOrder', 'isActive', 'description', 'sizes_json']);
+    s.appendRow(['id', 'name', 'price', 'stock', 'maxPerOrder', 'isActive', 'description', 'sizes_json', 'image_url']);
     s.setFrozenRows(1);
   }
 
   // 2. Tabel Pengaturan Pembayaran DANA & QRIS
   if (!ss.getSheetByName(cfg.dana)) {
     const s = ss.insertSheet(cfg.dana);
-    s.appendRow(['danaPhone', 'danaAccountName', 'autoDeductStock', 'qrisImageUrl', 'updatedAt']);
+    s.appendRow(['danaPhone', 'danaAccountName', 'autoDeductStock', 'qrisImageUrl', 'updatedAt', 'qrisPayload']);
     s.setFrozenRows(1);
   }
 
@@ -80,13 +80,14 @@ function saveDanaSheet(ss, sheetName, cfg) {
   sheet.clearContents();
   const phoneStr = cfg.danaPhone ? "'" + String(cfg.danaPhone).replace(/^'+/, '') : '';
   const rows = [
-    ['danaPhone', 'danaAccountName', 'autoDeductStock', 'qrisImageUrl', 'updatedAt'],
+    ['danaPhone', 'danaAccountName', 'autoDeductStock', 'qrisImageUrl', 'updatedAt', 'qrisPayload'],
     [
       phoneStr,
       cfg.danaAccountName || '',
       cfg.autoDeductStock !== false,
       cfg.qrisImageUrl && String(cfg.qrisImageUrl).length <= 45000 ? cfg.qrisImageUrl : '',
-      new Date().toISOString()
+      new Date().toISOString(),
+      cfg.qrisPayload ? String(cfg.qrisPayload).trim() : ''
     ]
   ];
   sheet.getRange(1, 1, rows.length, rows[0].length).setValues(rows);
@@ -116,10 +117,12 @@ function saveProductsSheet(ss, sheetName, products) {
   const sheet = ss.getSheetByName(sheetName);
   if (!sheet) return;
   sheet.clearContents();
-  const rows = [['id', 'name', 'price', 'stock', 'maxPerOrder', 'isActive', 'description', 'sizes_json']];
+  const rows = [['id', 'name', 'price', 'stock', 'maxPerOrder', 'isActive', 'description', 'sizes_json', 'image_url']];
   (products || []).forEach(p => {
     const sizesStr = Array.isArray(p.sizes) && p.sizes.length > 0 ? JSON.stringify(p.sizes) : '';
-    rows.push([p.id, p.name, p.price, p.stock, p.maxPerOrder, p.isActive, p.description || '', sizesStr]);
+    const rawImg = p.imageUrl ? String(p.imageUrl) : '';
+    const safeImg = rawImg.length <= 45000 ? rawImg : '';
+    rows.push([p.id, p.name, p.price, p.stock, p.maxPerOrder, p.isActive, p.description || '', sizesStr, safeImg]);
   });
   sheet.getRange(1, 1, rows.length, rows[0].length).setValues(rows);
 }
@@ -408,6 +411,7 @@ function doGet(e) {
               parsedSizes = String(rawSizes).split(',').map(s => s.trim()).filter(Boolean);
             }
           }
+          const rawImageUrl = rows[i].length > 8 ? String(rows[i][8] || '') : '';
           data.products.push({
             id: String(rows[i][0]),
             name: String(rows[i][1] || ''),
@@ -416,7 +420,8 @@ function doGet(e) {
             maxPerOrder: Number(rows[i][4]) || 1,
             isActive: rows[i][5] === true || String(rows[i][5]).toUpperCase() === 'TRUE',
             description: String(rows[i][6] || ''),
-            sizes: parsedSizes
+            sizes: parsedSizes,
+            imageUrl: rawImageUrl || undefined
           });
         }
       }
@@ -446,7 +451,8 @@ function doGet(e) {
             danaPhone: String(r[0] ?? '').replace(/^'+/, ''),
             danaAccountName: String(r[1] ?? ''),
             autoDeductStock: r[2] === true || String(r[2]).toUpperCase() === 'TRUE',
-            qrisImageUrl: String(r[3] ?? '')
+            qrisImageUrl: String(r[3] ?? ''),
+            qrisPayload: r.length > 5 ? String(r[5] ?? '') : ''
           };
           data.settings.adminConfig = Object.assign({}, data.settings.adminConfig || {}, data.danaConfig, {
             products: data.products
