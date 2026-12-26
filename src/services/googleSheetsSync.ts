@@ -181,8 +181,16 @@ export async function fetchAllDataFromSheets(scope: POScope = 'pcb') {
     res.orders = Array.from(byId.values());
   }
 
-  // Hydrate product imageUrl & sizeChartImageUrl from per-product Settings keys
+  // Hydrate product imageUrl, sizeChartImageUrl & sizePrices from per-product Settings keys
   if (Array.isArray(res.products) && res.settings && typeof res.settings === 'object') {
+    const adminProds: ProductSetting[] = Array.isArray(res.settings.adminConfig?.products)
+      ? res.settings.adminConfig.products
+      : [];
+    const adminProdById = new Map<string, ProductSetting>();
+    adminProds.forEach((ap) => {
+      if (ap && ap.id) adminProdById.set(ap.id, ap);
+    });
+
     res.products = res.products.map((prod: ProductSetting) => {
       if (!prod || !prod.id) return prod;
       const settingImg = res.settings[`product_img_${prod.id}`];
@@ -201,10 +209,24 @@ export async function fetchAllDataFromSheets(scope: POScope = 'pcb') {
           ? settingSizeChart
           : prod.sizeChartImageUrl;
 
+      const settingSizePrices = res.settings[`product_sizeprices_${prod.id}`];
+      const fallbackSizePrices = adminProdById.get(prod.id)?.sizePrices;
+      const rawSizePrices =
+        prod.sizePrices && typeof prod.sizePrices === 'object' && Object.keys(prod.sizePrices).length > 0
+          ? prod.sizePrices
+          : settingSizePrices && typeof settingSizePrices === 'object' && !Array.isArray(settingSizePrices)
+          ? settingSizePrices
+          : fallbackSizePrices && typeof fallbackSizePrices === 'object'
+          ? fallbackSizePrices
+          : undefined;
+      const effectiveSizePrices =
+        rawSizePrices && Object.keys(rawSizePrices).length > 0 ? rawSizePrices : undefined;
+
       return {
         ...prod,
         ...(effectiveImg ? { imageUrl: effectiveImg } : {}),
         ...(effectiveSizeChart ? { sizeChartImageUrl: effectiveSizeChart } : {}),
+        ...(effectiveSizePrices ? { sizePrices: effectiveSizePrices } : {}),
       };
     });
   }
@@ -280,6 +302,199 @@ export async function saveAllOrdersToSheets(orders: SimplePOOrder[], scope: POSc
 
 export async function saveAllExpensesToSheets(expenses: OperationalExpense[], scope: POScope = 'pcb') {
   return await callGsAction('saveAllExpenses', { data: expenses }, scope);
+}
+
+/**
+ * Server-side Admin Authentication backed by Google Sheets (AdminUsers tab)
+ */
+export interface AdminAuthStatusResult {
+  supported: boolean;
+  configured: boolean;
+  scope: POScope;
+  error?: string;
+}
+
+export interface AdminAuthActionResult {
+  success: boolean;
+  authenticated?: boolean;
+  needsSetup?: boolean;
+  alreadyConfigured?: boolean;
+  rateLimited?: boolean;
+  unsupported?: boolean;
+  username?: string;
+  token?: string;
+  welcomeMessage?: string;
+  message?: string;
+}
+
+export async function checkAdminAuthStatusFromSheets(
+  scope: POScope = 'pcb'
+): Promise<AdminAuthStatusResult> {
+  const url = getGoogleSheetsUrl();
+  if (!url) {
+    return {
+      supported: false,
+      configured: false,
+      scope,
+      error: 'URL Server Online belum terhubung.',
+    };
+  }
+  try {
+    const scopeParam = scope === 'merch' ? '&scope=merch' : '&scope=pcb';
+    const getUrl = `${url}${url.includes('?') ? '&' : '?'}action=checkAdminAuth${scopeParam}&t=${Date.now()}`;
+    const res = await fetch(getUrl, { redirect: 'follow' });
+    const text = await res.text();
+    const parsed = JSON.parse(text);
+    if (parsed && parsed.authSupported === true) {
+      return {
+        supported: true,
+        configured: Boolean(parsed.configured),
+        scope,
+      };
+    }
+    return {
+      supported: false,
+      configured: false,
+      scope,
+      error:
+        'Skrip Server Online Anda masih versi lama dan belum mendukung login admin versi terbaru.',
+    };
+  } catch {
+    return {
+      supported: false,
+      configured: false,
+      scope,
+      error: 'Gagal menghubungi Server Online. Periksa koneksi internet atau URL server.',
+    };
+  }
+}
+
+export async function verifyAdminLoginInSheets(
+  scope: POScope,
+  username: string,
+  password: string
+): Promise<AdminAuthActionResult> {
+  const url = getGoogleSheetsUrl();
+  if (!url) {
+    return { success: false, message: 'URL Server Online belum terhubung.' };
+  }
+  try {
+    const res = await executePost(url, 'verifyAdminLogin', { username, password }, scope);
+    if (res && typeof res.success === 'boolean' && (res.authenticated || res.message || res.needsSetup)) {
+      return res as AdminAuthActionResult;
+    }
+    return {
+      success: false,
+      unsupported: true,
+      message:
+        'Server Online belum mendukung login admin versi terbaru. Silakan perbarui skrip server lalu Deploy New version.',
+    };
+  } catch {
+    return { success: false, message: 'Gagal memverifikasi login ke Server Online. Periksa koneksi Anda.' };
+  }
+}
+
+export async function updateAdminCredentialsInSheets(
+  scope: POScope,
+  token: string,
+  currentPassword: string,
+  newUsername: string,
+  newPassword: string
+): Promise<AdminAuthActionResult> {
+  const url = getGoogleSheetsUrl();
+  if (!url) {
+    return { success: false, message: 'URL Server Online belum terhubung.' };
+  }
+  try {
+    const res = await executePost(
+      url,
+      'updateAdminCredentials',
+      { token, currentPassword, newUsername, newPassword },
+      scope
+    );
+    if (res && typeof res.success === 'boolean') {
+      return res as AdminAuthActionResult;
+    }
+    return {
+      success: false,
+      message: 'Gagal memperbarui akun admin. Pastikan Server Online sudah versi terbaru.',
+    };
+  } catch {
+    return { success: false, message: 'Gagal terhubung ke Server Online saat mengubah akun admin.' };
+  }
+}
+
+const STORAGE_KEY_VISITOR_COUNT = 'po_waveid_visitor_count_v1';
+const STORAGE_KEY_LAST_VISIT_TS = 'po_waveid_last_visit_ts_v1';
+const VISIT_COOLDOWN_MS = 30 * 60 * 1000; // 30 minutes per browser visit
+
+export function getCachedVisitorCount(): number {
+  if (typeof window === 'undefined') return 1;
+  try {
+    const raw = Number(localStorage.getItem(STORAGE_KEY_VISITOR_COUNT) || '0');
+    return isNaN(raw) || raw < 1 ? 1 : Math.floor(raw);
+  } catch {
+    return 1;
+  }
+}
+
+export async function recordWebVisitInSheets(): Promise<number> {
+  const cached = getCachedVisitorCount();
+  if (typeof window === 'undefined') return cached;
+
+  const now = Date.now();
+  let lastVisit = 0;
+  try {
+    lastVisit = Number(localStorage.getItem(STORAGE_KEY_LAST_VISIT_TS) || '0') || 0;
+  } catch {
+    lastVisit = 0;
+  }
+  const shouldIncrement = !lastVisit || now - lastVisit >= VISIT_COOLDOWN_MS;
+  const url = getGoogleSheetsUrl();
+
+  if (!url) {
+    const nextLocal = shouldIncrement ? cached + 1 : cached;
+    try {
+      localStorage.setItem(STORAGE_KEY_VISITOR_COUNT, String(nextLocal));
+      if (shouldIncrement) localStorage.setItem(STORAGE_KEY_LAST_VISIT_TS, String(now));
+    } catch {}
+    return nextLocal;
+  }
+
+  try {
+    if (shouldIncrement) {
+      const res = await executePost(url, 'recordWebVisit', { ts: now }, 'pcb');
+      if (res && res.success && typeof res.count === 'number' && res.count > 0) {
+        const serverCount = Math.floor(res.count);
+        try {
+          localStorage.setItem(STORAGE_KEY_VISITOR_COUNT, String(serverCount));
+          localStorage.setItem(STORAGE_KEY_LAST_VISIT_TS, String(now));
+        } catch {}
+        return serverCount;
+      }
+    }
+
+    const getUrl = `${url}${url.includes('?') ? '&' : '?'}action=getVisitorCount&t=${now}`;
+    const res = await fetch(getUrl, { redirect: 'follow' });
+    const text = await res.text();
+    const parsed = JSON.parse(text);
+    if (parsed && parsed.success && typeof parsed.count === 'number' && parsed.count > 0) {
+      const serverCount = Math.floor(parsed.count);
+      try {
+        localStorage.setItem(STORAGE_KEY_VISITOR_COUNT, String(serverCount));
+      } catch {}
+      return serverCount;
+    }
+  } catch {
+    // Graceful fallback if Apps Script hasn't been redeployed yet or offline
+  }
+
+  const fallbackCount = shouldIncrement ? Math.max(1, cached + (lastVisit ? 1 : 0)) : cached;
+  try {
+    localStorage.setItem(STORAGE_KEY_VISITOR_COUNT, String(fallbackCount));
+    if (shouldIncrement) localStorage.setItem(STORAGE_KEY_LAST_VISIT_TS, String(now));
+  } catch {}
+  return fallbackCount;
 }
 
 /**

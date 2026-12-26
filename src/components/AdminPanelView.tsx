@@ -56,6 +56,9 @@ import {
   EyeOff,
   Cpu,
   ShoppingBag,
+  KeyRound,
+  Coffee,
+  Bell,
 } from 'lucide-react';
 import { openPaidWhatsAppInvite } from '../utils/waHelper';
 import { compressImage } from '../utils/imageHelper';
@@ -65,6 +68,7 @@ import {
   generateDynamicQRIS,
   isValidQRISPayload,
 } from '../utils/qrisHelper';
+import { getSizePrice, sanitizeSizePrices, formatProductPriceBadge } from '../utils/productPricing';
 import kaosWaveDesignImg from '../../public/assets/aistudio/1797393787163_e28737d1.jpg';
 import kaosSizeChartImg from '../../public/assets/aistudio/UKURAN_KAOS_1ea0a507.jpeg';
 import QRCode from 'qrcode';
@@ -85,6 +89,9 @@ import {
   saveGoogleSheetsUrl,
   fetchAllDataFromSheets,
   getMerchScopeSupportStatus,
+  checkAdminAuthStatusFromSheets,
+  verifyAdminLoginInSheets,
+  updateAdminCredentialsInSheets,
 } from '../services/googleSheetsSync';
 import {
   exportToExcel,
@@ -200,7 +207,11 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const isMerch = scope === 'merch';
   const [formData, setFormData] = useState<AdminStoreConfig>(config);
   const [formWA, setFormWA] = useState<WAConfig>(waConfig);
-  const [sizeInputDrafts, setSizeInputDrafts] = useState<Record<string, string>>({});
+  const [newSizeDrafts, setNewSizeDrafts] = useState<
+    Record<string, { label: string; price: string }>
+  >({});
+  const [expandedProductIds, setExpandedProductIds] = useState<Record<string, boolean>>({});
+  const [productSearchQuery, setProductSearchQuery] = useState('');
   const [uploadingProductImageId, setUploadingProductImageId] = useState<string | null>(null);
   const [isDirtySettings, setIsDirtySettings] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
@@ -474,7 +485,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           fields: [],
           error: raw?.scopeUnsupported
             ? 'Google Apps Script Anda masih versi lama (belum mendukung tab Merchandise). Salin kode terbaru dari google-apps-script.gs lalu Deploy > Manage deployments > Edit > New version.'
-            : 'Gagal mengambil JSON dari Google Sheets API. Pastikan URL Apps Script benar dan sudah di-deploy dengan akses "Anyone".',
+            : 'Gagal mengambil JSON dari Server Online. Pastikan URL endpoint server benar dan sudah aktif.',
         });
         return;
       }
@@ -628,13 +639,13 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         : 'Products, DanaConfig, dan WhatsAppConfig';
       setSheetsSyncResult({
         success: true,
-        message: `Berhasil mendorong (Push) data ke 3 tabel terpisah di Google Sheets: ${tabNames}!`,
+        message: `Berhasil mendorong (Push) data ke 3 tabel terpisah di Server Online: ${tabNames}!`,
       });
       await handleRunSyncVerification();
     } catch (err: any) {
       setSheetsSyncResult({
         success: false,
-        message: 'Gagal mengirim data ke Google Sheets: ' + (err?.message || 'Error'),
+        message: 'Gagal mengirim data ke Server Online: ' + (err?.message || 'Error'),
       });
     } finally {
       setSyncingSheets(false);
@@ -708,7 +719,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         setSheetsSyncResult({ success: false, message: 'Gagal mengambil data. Periksa URL Apps Script Anda.' });
       }
     } catch (err) {
-      setSheetsSyncResult({ success: false, message: 'Error koneksi ke Google Sheets.' });
+      setSheetsSyncResult({ success: false, message: 'Error koneksi ke Server Online.' });
     } finally {
       setSyncingSheets(false);
     }
@@ -820,20 +831,74 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     }
   };
 
-  // Admin Login States:
-  // - Admin PO PCB / Komponen: DeltaC / 12345 (scope: 'pcb')
-  // - Admin PO Merchandise: DeltaA / 12345 (scope: 'merch')
-  const [adminRole, setAdminRole] = useState<POScope | null>(() => {
-    const savedRole = sessionStorage.getItem('admin_logged_in_role');
-    if (savedRole === 'pcb' || savedRole === 'merch') return savedRole;
-    if (sessionStorage.getItem('admin_logged_in') === 'true') return 'pcb';
-    return null;
-  });
-  const isAdminLoggedIn = adminRole !== null;
+  // Admin Login States (stored in memory only; verified server-side against Google Sheets tab AdminUsers)
+  const [adminRole, setAdminRole] = useState<POScope | null>(null);
+  const [adminUsername, setAdminUsername] = useState<string>('');
+  const [adminToken, setAdminToken] = useState<string>('');
+  const isAdminLoggedIn = adminRole !== null && Boolean(adminToken);
+
   const [loginTargetRole, setLoginTargetRole] = useState<POScope>(scope);
   const [loginUsername, setLoginUsername] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
+  const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [loginError, setLoginError] = useState<string | null>(null);
+  const [isSubmittingAuth, setIsSubmittingAuth] = useState(false);
+  const [verifiedTransition, setVerifiedTransition] = useState<{
+    role: POScope;
+    username: string;
+    welcomeMessage: string;
+  } | null>(null);
+  const verifiedTimerRef = useRef<number | null>(null);
+
+  const [authCheckStatus, setAuthCheckStatus] = useState<'checking' | 'ready' | 'not_configured' | 'unsupported'>('checking');
+  const [authCheckMessage, setAuthCheckMessage] = useState<string | null>(null);
+
+  // Account Credential Change Modal States
+  const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
+  const [accountCurrentPassword, setAccountCurrentPassword] = useState('');
+  const [accountNewUsername, setAccountNewUsername] = useState('');
+  const [accountNewPassword, setAccountNewPassword] = useState('');
+  const [accountConfirmNewPassword, setAccountConfirmNewPassword] = useState('');
+  const [showAccountPasswords, setShowAccountPasswords] = useState(false);
+  const [accountUpdateError, setAccountUpdateError] = useState<string | null>(null);
+  const [accountUpdateSuccess, setAccountUpdateSuccess] = useState<string | null>(null);
+  const [isUpdatingAccount, setIsUpdatingAccount] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (verifiedTimerRef.current !== null) {
+        window.clearTimeout(verifiedTimerRef.current);
+      }
+    };
+  }, []);
+
+  const refreshAuthStatus = async (targetRole: POScope) => {
+    setAuthCheckStatus('checking');
+    setAuthCheckMessage(null);
+    setLoginError(null);
+    const res = await checkAdminAuthStatusFromSheets(targetRole);
+    if (!res.supported) {
+      setAuthCheckStatus('unsupported');
+      setAuthCheckMessage(
+        res.error ||
+          'Google Apps Script Anda belum versi terbaru. Salin kode google-apps-script.gs lalu Deploy New version terlebih dahulu.'
+      );
+      return;
+    }
+    if (!res.configured) {
+      setAuthCheckStatus('not_configured');
+      setAuthCheckMessage(null);
+    } else {
+      setAuthCheckStatus('ready');
+      setAuthCheckMessage(null);
+    }
+  };
+
+  useEffect(() => {
+    if (!isAdminLoggedIn) {
+      refreshAuthStatus(loginTargetRole);
+    }
+  }, [isAdminLoggedIn, loginTargetRole]);
 
   // Ensure parent scope always stays locked to the logged-in admin's role
   useEffect(() => {
@@ -847,41 +912,239 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     setIsDirtySettings(false);
     setFormData(config);
     setFormWA(waConfig);
-    setSizeInputDrafts({});
+    setNewSizeDrafts({});
+    setExpandedProductIds({});
+    setProductSearchQuery('');
     setExpenses(simpleStorage.getExpenses(scope));
     setCustomCategories(simpleStorage.getCustomExpenseCategories(scope));
     setSyncDiagReport(null);
     setSheetsSyncResult(null);
   }, [scope]);
 
-  const handleLoginSubmit = (e: React.FormEvent) => {
+  // New Order Notification Tracking (per scope, persisted seen IDs so newly arrived orders alert the admin)
+  const getSeenOrdersStorageKey = (sc: POScope) => `po_waveid_admin_seen_orders_v1_${sc}`;
+  const [seenOrderIds, setSeenOrderIds] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(getSeenOrdersStorageKey(scope));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return orders.map((o) => o.id);
+  });
+  const [dismissedNotifBanner, setDismissedNotifBanner] = useState(false);
+  const prevOrderIdsRef = useRef<Set<string>>(new Set(orders.map((o) => o.id)));
+  const seenInitializedScopeRef = useRef<POScope | null>(null);
+
+  // Sync seenOrderIds when switching scope
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(getSeenOrdersStorageKey(scope));
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          setSeenOrderIds(parsed);
+          seenInitializedScopeRef.current = scope;
+          prevOrderIdsRef.current = new Set(orders.map((o) => o.id));
+          setDismissedNotifBanner(false);
+          return;
+        }
+      }
+      // First time ever opening this scope: seed current orders as seen so historical orders don't false-alert
+      const initialIds = orders.map((o) => o.id);
+      localStorage.setItem(getSeenOrdersStorageKey(scope), JSON.stringify(initialIds));
+      setSeenOrderIds(initialIds);
+      seenInitializedScopeRef.current = scope;
+      prevOrderIdsRef.current = new Set(initialIds);
+      setDismissedNotifBanner(false);
+    } catch {
+      seenInitializedScopeRef.current = scope;
+    }
+  }, [scope]);
+
+  const playNewOrderChime = () => {
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(660, now);
+      osc.frequency.setValueAtTime(880, now + 0.12);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.exponentialRampToValueAtTime(0.12, now + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.36);
+    } catch {
+      // Ignore if browser blocks audio
+    }
+  };
+
+  // Detect live incoming orders while admin is logged in
+  useEffect(() => {
+    const currentIds = new Set(orders.map((o) => o.id));
+    if (seenInitializedScopeRef.current === scope) {
+      const incoming = orders.filter((o) => !prevOrderIdsRef.current.has(o.id));
+      if (incoming.length > 0 && isAdminLoggedIn) {
+        setDismissedNotifBanner(false);
+        playNewOrderChime();
+      }
+    }
+    prevOrderIdsRef.current = currentIds;
+  }, [orders, scope, isAdminLoggedIn]);
+
+  const unreadNewOrders = useMemo(() => {
+    const seenSet = new Set(seenOrderIds);
+    return orders
+      .filter((o) => o && o.id && !seenSet.has(o.id))
+      .sort((a, b) => {
+        const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+        const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+        return tb - ta;
+      });
+  }, [orders, seenOrderIds]);
+
+  const handleMarkNewOrdersRead = () => {
+    const allIds = Array.from(new Set([...seenOrderIds, ...orders.map((o) => o.id)]));
+    setSeenOrderIds(allIds);
+    setDismissedNotifBanner(true);
+    try {
+      localStorage.setItem(getSeenOrdersStorageKey(scope), JSON.stringify(allIds));
+    } catch {}
+  };
+
+  const handleJumpToNewOrders = () => {
+    setAdminTab('payment');
+    setSearchPO('');
+    setStatusFilter('ALL');
+    setPayPage(1);
+    handleMarkNewOrdersRead();
+  };
+
+  const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingAuth || authCheckStatus === 'checking' || authCheckStatus === 'unsupported') return;
+
     setLoginError(null);
+    const trimmedUser = loginUsername.trim();
+    if (!trimmedUser) {
+      setLoginError('Username wajib diisi.');
+      return;
+    }
+    if (!loginPassword) {
+      setLoginError('Password wajib diisi.');
+      return;
+    }
 
-    const normalizedUser = loginUsername.trim().toLowerCase();
+    setIsSubmittingAuth(true);
+    try {
+      const res = await verifyAdminLoginInSheets(loginTargetRole, trimmedUser, loginPassword);
+      if (res.success && res.authenticated && res.token) {
+        const verifiedUser = res.username || trimmedUser;
+        const verifiedToken = res.token;
+        const verifiedRole = loginTargetRole;
+        const welcomeMsg = (res.welcomeMessage || '').trim() || 'Ngopi sek Lek Gen gak MUMET';
+        setLoginPassword('');
+        setShowLoginPassword(false);
+        setAuthCheckStatus('ready');
+        setVerifiedTransition({ role: verifiedRole, username: verifiedUser, welcomeMessage: welcomeMsg });
 
-    if (loginTargetRole === 'pcb') {
-      if (normalizedUser === 'deltac' && loginPassword === '12345') {
-        setAdminRole('pcb');
-        sessionStorage.setItem('admin_logged_in_role', 'pcb');
-        sessionStorage.setItem('admin_logged_in', 'true');
-        onAdminScopeChange?.('pcb');
-      } else if (normalizedUser === 'deltaa') {
-        setLoginError('Akun DeltaA adalah Admin Merchandise. Silakan pilih "Admin Merchandise" di atas.');
+        if (verifiedTimerRef.current !== null) {
+          window.clearTimeout(verifiedTimerRef.current);
+        }
+        verifiedTimerRef.current = window.setTimeout(() => {
+          setAdminRole(verifiedRole);
+          setAdminUsername(verifiedUser);
+          setAdminToken(verifiedToken);
+          setVerifiedTransition(null);
+          onAdminScopeChange?.(verifiedRole);
+          verifiedTimerRef.current = null;
+        }, 3500);
+      } else if (res.needsSetup) {
+        setAuthCheckStatus('not_configured');
+        setLoginError(
+          res.message ||
+            `Baris "${loginTargetRole}" di Server Online (AdminUsers) belum diisi username & password.`
+        );
+      } else if (res.unsupported) {
+        setAuthCheckStatus('unsupported');
+        setAuthCheckMessage(
+          res.message ||
+            'Server Online belum mendukung login admin. Silakan perbarui skrip server terlebih dahulu.'
+        );
       } else {
-        setLoginError('Username atau Password Admin PCB salah!');
+        setLoginError(res.message || 'Username atau password salah.');
       }
-    } else {
-      if (normalizedUser === 'deltaa' && loginPassword === '12345') {
-        setAdminRole('merch');
-        sessionStorage.setItem('admin_logged_in_role', 'merch');
-        sessionStorage.setItem('admin_logged_in', 'true');
-        onAdminScopeChange?.('merch');
-      } else if (normalizedUser === 'deltac') {
-        setLoginError('Akun DeltaC adalah Admin PCB. Silakan pilih "Admin PCB" di atas.');
+    } finally {
+      setIsSubmittingAuth(false);
+    }
+  };
+
+  const handleOpenAccountModal = () => {
+    setAccountCurrentPassword('');
+    setAccountNewUsername(adminUsername);
+    setAccountNewPassword('');
+    setAccountConfirmNewPassword('');
+    setShowAccountPasswords(false);
+    setAccountUpdateError(null);
+    setAccountUpdateSuccess(null);
+    setIsAccountModalOpen(true);
+  };
+
+  const handleUpdateAccountSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminRole || !adminToken || isUpdatingAccount) return;
+
+    setAccountUpdateError(null);
+    setAccountUpdateSuccess(null);
+
+    const nextUser = accountNewUsername.trim();
+    if (!accountCurrentPassword) {
+      setAccountUpdateError('Masukkan password saat ini untuk verifikasi.');
+      return;
+    }
+    if (nextUser.length < 3 || nextUser.length > 50) {
+      setAccountUpdateError('Username minimal 3 karakter dan maksimal 50 karakter.');
+      return;
+    }
+    if (accountNewPassword) {
+      if (accountNewPassword.length < 6) {
+        setAccountUpdateError('Password baru minimal 6 karakter.');
+        return;
+      }
+      if (accountNewPassword !== accountConfirmNewPassword) {
+        setAccountUpdateError('Konfirmasi password baru tidak cocok.');
+        return;
+      }
+    }
+
+    setIsUpdatingAccount(true);
+    try {
+      const res = await updateAdminCredentialsInSheets(
+        adminRole,
+        adminToken,
+        accountCurrentPassword,
+        nextUser,
+        accountNewPassword
+      );
+      if (res.success && res.token) {
+        setAdminUsername(res.username || nextUser);
+        setAdminToken(res.token);
+        setAccountCurrentPassword('');
+        setAccountNewPassword('');
+        setAccountConfirmNewPassword('');
+        setAccountUpdateSuccess(res.message || 'Akun admin berhasil diperbarui di Server Online.');
       } else {
-        setLoginError('Username atau Password Admin Merchandise salah!');
+        setAccountUpdateError(res.message || 'Gagal memperbarui akun admin.');
       }
+    } finally {
+      setIsUpdatingAccount(false);
     }
   };
 
@@ -1133,7 +1396,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         recipientOrVendor: expenseForm.recipientOrVendor.trim(),
         notes: expenseForm.notes.trim(),
         createdAt: new Date().toISOString(),
-        createdBy: isMerch ? 'Admin Merchandise (DeltaA)' : 'Admin (DeltaC)',
+        createdBy: adminUsername || (isMerch ? 'Admin Merchandise' : 'Admin PCB'),
       };
       await saveExpenseCloud(newExp, scope);
       setSavedSuccess(true);
@@ -1321,6 +1584,9 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     );
     
     setFormData({ ...formData, products: [...uniqueExisting, newProd] });
+    setExpandedProductIds((prev) => ({ ...prev, [newId]: true }));
+    setProductSearchQuery('');
+    setIsDirtySettings(true);
     setSavedSuccess(false);
   };
 
@@ -1709,12 +1975,139 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const handleProductChange = (
     index: number,
     field: keyof ProductSetting,
-    value: string | number | boolean | string[]
+    value: string | number | boolean | string[] | Record<string, number> | undefined
   ) => {
     const updated = [...formData.products];
-    updated[index] = {
+    const nextProd: ProductSetting = {
       ...updated[index],
       [field]: value,
+    };
+    if (field === 'sizes' && Array.isArray(value)) {
+      nextProd.sizePrices = sanitizeSizePrices(nextProd.sizePrices, value);
+    }
+    updated[index] = nextProd;
+    setFormData({ ...formData, products: updated });
+    setIsDirtySettings(true);
+    setSavedSuccess(false);
+  };
+
+  const handleSizePriceChange = (index: number, size: string, rawValue: string) => {
+    const updated = [...formData.products];
+    const currentProd = updated[index];
+    const nextMap: Record<string, number> = { ...(currentProd.sizePrices || {}) };
+    const trimmed = rawValue.trim();
+    if (trimmed === '') {
+      delete nextMap[size];
+    } else {
+      const parsed = Math.max(0, Number(trimmed) || 0);
+      nextMap[size] = parsed;
+    }
+    updated[index] = {
+      ...currentProd,
+      sizePrices: Object.keys(nextMap).length > 0 ? nextMap : undefined,
+    };
+    setFormData({ ...formData, products: updated });
+    setIsDirtySettings(true);
+    setSavedSuccess(false);
+  };
+
+  const handleRenameSizeRow = (prodIdx: number, sizeIdx: number, newLabel: string) => {
+    const updated = [...formData.products];
+    const currentProd = updated[prodIdx];
+    const currentSizes = [...(currentProd.sizes || [])];
+    const oldLabel = currentSizes[sizeIdx] ?? '';
+    currentSizes[sizeIdx] = newLabel;
+
+    let nextPrices = currentProd.sizePrices ? { ...currentProd.sizePrices } : undefined;
+    if (nextPrices && oldLabel !== newLabel && oldLabel in nextPrices) {
+      const carriedPrice = nextPrices[oldLabel];
+      const stillUsedElsewhere = currentSizes.some((s, i) => i !== sizeIdx && s === oldLabel);
+      if (!stillUsedElsewhere) {
+        delete nextPrices[oldLabel];
+      }
+      if (newLabel.trim()) {
+        nextPrices[newLabel] = carriedPrice;
+      }
+      if (Object.keys(nextPrices).length === 0) {
+        nextPrices = undefined;
+      }
+    }
+
+    updated[prodIdx] = {
+      ...currentProd,
+      sizes: currentSizes,
+      sizePrices: nextPrices,
+    };
+    setFormData({ ...formData, products: updated });
+    setIsDirtySettings(true);
+    setSavedSuccess(false);
+  };
+
+  const handleRemoveSizeRow = (prodIdx: number, sizeIdx: number) => {
+    const updated = [...formData.products];
+    const currentProd = updated[prodIdx];
+    const currentSizes = [...(currentProd.sizes || [])];
+    const removed = currentSizes[sizeIdx];
+    currentSizes.splice(sizeIdx, 1);
+
+    let nextPrices = currentProd.sizePrices ? { ...currentProd.sizePrices } : undefined;
+    if (nextPrices && removed !== undefined && !currentSizes.includes(removed)) {
+      delete nextPrices[removed];
+      if (Object.keys(nextPrices).length === 0) nextPrices = undefined;
+    }
+
+    updated[prodIdx] = {
+      ...currentProd,
+      sizes: currentSizes,
+      sizePrices: nextPrices,
+    };
+    setFormData({ ...formData, products: updated });
+    setIsDirtySettings(true);
+    setSavedSuccess(false);
+  };
+
+  const handleAddSizeRow = (prodIdx: number, prodId: string) => {
+    const draft = newSizeDrafts[prodId] || { label: '', price: '' };
+    const entries = draft.label
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (entries.length === 0) return;
+
+    const updated = [...formData.products];
+    const currentProd = updated[prodIdx];
+    const currentSizes = [...(currentProd.sizes || [])];
+    const nextPrices: Record<string, number> = { ...(currentProd.sizePrices || {}) };
+    const trimmedPrice = draft.price.trim();
+    const parsedPrice = trimmedPrice !== '' ? Math.max(0, Number(trimmedPrice) || 0) : undefined;
+
+    entries.forEach((label) => {
+      if (!currentSizes.includes(label)) {
+        currentSizes.push(label);
+      }
+      if (parsedPrice !== undefined) {
+        nextPrices[label] = parsedPrice;
+      }
+    });
+
+    updated[prodIdx] = {
+      ...currentProd,
+      sizes: currentSizes,
+      sizePrices: Object.keys(nextPrices).length > 0 ? nextPrices : undefined,
+    };
+    setFormData({ ...formData, products: updated });
+    setNewSizeDrafts((prev) => ({ ...prev, [prodId]: { label: '', price: '' } }));
+    setIsDirtySettings(true);
+    setSavedSuccess(false);
+  };
+
+  const handleApplySizePreset = (prodIdx: number, preset: string[]) => {
+    const updated = [...formData.products];
+    const currentProd = updated[prodIdx];
+    updated[prodIdx] = {
+      ...currentProd,
+      sizes: preset,
+      sizePrices: sanitizeSizePrices(currentProd.sizePrices, preset),
     };
     setFormData({ ...formData, products: updated });
     setIsDirtySettings(true);
@@ -1737,7 +2130,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     if (confirm('Kembalikan semua harga, stok barang, dan nomor DANA ke setelan awal pabrik?')) {
       const defaultCfg = getDefaultAdminConfig(scope);
       setIsDirtySettings(false);
-      setSizeInputDrafts({});
+      setNewSizeDrafts({});
       setFormData(defaultCfg);
       onSaveConfig(defaultCfg);
       setSavedSuccess(true);
@@ -1751,8 +2144,33 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   };
 
   const handleConfirmExecuteSaveSettings = (shouldNavigateBack = false) => {
+    const cleanedProducts = formData.products.map((p) => {
+      if (!Array.isArray(p.sizes) || p.sizes.length === 0) {
+        return { ...p, sizes: [], sizePrices: undefined };
+      }
+      const seen = new Set<string>();
+      const cleanedSizes: string[] = [];
+      const cleanedPrices: Record<string, number> = {};
+      p.sizes.forEach((rawSz) => {
+        const trimmed = String(rawSz || '').trim();
+        if (!trimmed || seen.has(trimmed)) return;
+        seen.add(trimmed);
+        cleanedSizes.push(trimmed);
+        const rawPrice = p.sizePrices?.[rawSz] ?? p.sizePrices?.[trimmed];
+        if (rawPrice !== undefined && Number.isFinite(Number(rawPrice)) && Number(rawPrice) >= 0) {
+          cleanedPrices[trimmed] = Number(rawPrice);
+        }
+      });
+      return {
+        ...p,
+        sizes: cleanedSizes,
+        sizePrices: Object.keys(cleanedPrices).length > 0 ? cleanedPrices : undefined,
+      };
+    });
+    const normalizedData: AdminStoreConfig = { ...formData, products: cleanedProducts };
+    setFormData(normalizedData);
     setIsDirtySettings(false);
-    onSaveConfig(formData);
+    onSaveConfig(normalizedData);
     onSaveWAConfig(formWA);
     setSavedSuccess(true);
     setTimeout(() => setSavedSuccess(false), 3500);
@@ -1769,6 +2187,89 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       onUpdateOrderShipping(orderId, draft.courier, draft.trackingNumber, draft.status);
     }
   };
+
+  if (verifiedTransition) {
+    const isMerchWelcome = verifiedTransition.role === 'merch';
+    return (
+      <div className="max-w-md mx-auto py-10 sm:py-16 px-3 sm:px-4">
+        <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xl overflow-hidden">
+          <div
+            className={`h-1.5 w-full ${
+              isMerchWelcome
+                ? 'bg-gradient-to-r from-fuchsia-500 via-pink-500 to-purple-500'
+                : 'bg-gradient-to-r from-indigo-500 via-blue-500 to-cyan-500'
+            }`}
+          />
+          <div className="p-8 sm:p-10 flex flex-col items-center text-center space-y-6">
+            {/* Verified badge */}
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold">
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+              <span>Login Terverifikasi · {verifiedTransition.username}</span>
+            </div>
+
+            {/* Animated Steaming Coffee Icon */}
+            <div className="relative flex items-center justify-center pt-4">
+              {/* Rising steam lines */}
+              <div className="absolute -top-1 flex items-end gap-2 pointer-events-none">
+                <span className="w-1 h-4 rounded-full bg-amber-400/75 dark:bg-amber-300/75 animate-steam-1" />
+                <span className="w-1 h-5 rounded-full bg-amber-500/80 dark:bg-amber-400/80 animate-steam-2" />
+                <span className="w-1 h-4 rounded-full bg-amber-400/75 dark:bg-amber-300/75 animate-steam-3" />
+              </div>
+
+              <div
+                className={`relative w-20 h-20 rounded-2xl flex items-center justify-center text-white shadow-xl ${
+                  isMerchWelcome
+                    ? 'bg-gradient-to-br from-fuchsia-600 to-purple-600 shadow-fuchsia-600/30'
+                    : 'bg-gradient-to-br from-indigo-600 to-cyan-600 shadow-indigo-600/30'
+                }`}
+              >
+                <span
+                  className={`absolute inset-0 rounded-2xl animate-ping opacity-20 ${
+                    isMerchWelcome ? 'bg-fuchsia-500' : 'bg-indigo-500'
+                  }`}
+                />
+                <Coffee className="w-10 h-10 relative z-10" />
+              </div>
+            </div>
+
+            {/* Floating Coffee Slogan */}
+            <div className="animate-float-coffee py-1">
+              <div
+                className={`inline-block px-5 py-2.5 rounded-2xl border shadow-lg ${
+                  isMerchWelcome
+                    ? 'bg-fuchsia-50/90 dark:bg-fuchsia-950/50 border-fuchsia-200 dark:border-fuchsia-800 text-fuchsia-800 dark:text-fuchsia-200'
+                    : 'bg-amber-50/95 dark:bg-amber-950/40 border-amber-200 dark:border-amber-700/70 text-amber-900 dark:text-amber-200'
+                }`}
+              >
+                <p className="text-base sm:text-lg font-black tracking-tight">
+                  &ldquo;{verifiedTransition.welcomeMessage}&rdquo;
+                </p>
+              </div>
+            </div>
+
+            {/* Smooth Progress Bar + Loading Text */}
+            <div className="w-full space-y-2 pt-1">
+              <div className="w-full h-2 bg-slate-100 dark:bg-slate-700 rounded-full overflow-hidden">
+                <div
+                  className={`h-full rounded-full animate-login-progress ${
+                    isMerchWelcome
+                      ? 'bg-gradient-to-r from-fuchsia-500 to-purple-500'
+                      : 'bg-gradient-to-r from-indigo-500 via-blue-500 to-cyan-500'
+                  }`}
+                />
+              </div>
+              <div className="inline-flex items-center justify-center gap-2 text-xs font-semibold text-slate-500 dark:text-slate-400">
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-500" />
+                <span>
+                  Menyiapkan Panel {isMerchWelcome ? 'Admin Merchandise' : 'Admin PCB'}...
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (!isAdminLoggedIn) {
     const isMerchLogin = loginTargetRole === 'merch';
@@ -1791,7 +2292,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 {isMerchLogin ? 'Login Admin Merchandise' : 'Login Admin PCB'}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Pilih divisi panel admin lalu masukkan username &amp; password Anda.
+                Verifikasi login admin terhubung langsung dengan <strong>Server Online</strong>.
               </p>
             </div>
 
@@ -1799,9 +2300,11 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
+                disabled={isSubmittingAuth}
                 onClick={() => {
                   setLoginTargetRole('pcb');
                   setLoginError(null);
+                  setLoginPassword('');
                 }}
                 className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer flex flex-col gap-1.5 ${
                   !isMerchLogin
@@ -1833,9 +2336,11 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
               <button
                 type="button"
+                disabled={isSubmittingAuth}
                 onClick={() => {
                   setLoginTargetRole('merch');
                   setLoginError(null);
+                  setLoginPassword('');
                 }}
                 className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer flex flex-col gap-1.5 ${
                   isMerchLogin
@@ -1866,60 +2371,136 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               </button>
             </div>
 
-            {loginError && (
-              <div className="p-3 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 rounded-xl border border-rose-200 dark:border-rose-800 text-xs flex items-center gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
-                <span>{loginError}</span>
+            {authCheckStatus === 'checking' && (
+              <div className="py-8 flex flex-col items-center justify-center gap-2.5 text-xs text-slate-500 dark:text-slate-400">
+                <Loader2 className="w-6 h-6 animate-spin text-indigo-500" />
+                <span>Menghubungkan ke Server Online...</span>
               </div>
             )}
 
-            <form onSubmit={handleLoginSubmit} className="space-y-4 text-xs">
-              <div className="space-y-1.5">
-                <label className="block font-semibold text-slate-700 dark:text-slate-300">
-                  {isMerchLogin ? 'Username Admin Merchandise' : 'Username Admin PCB'}
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={loginUsername}
-                  onChange={(e) => setLoginUsername(e.target.value)}
-                  placeholder={isMerchLogin ? 'Masukkan username Admin Merchandise...' : 'Masukkan username Admin PCB...'}
-                  className={`w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl focus:ring-2 focus:outline-none font-medium text-slate-900 dark:text-white ${
-                    isMerchLogin ? 'focus:ring-fuchsia-500' : 'focus:ring-indigo-500'
-                  }`}
-                />
-              </div>
-
-              <div className="space-y-1.5">
-                <label className="block font-semibold text-slate-700 dark:text-slate-300">
-                  Password
-                </label>
-                <input
-                  type="password"
-                  required
-                  value={loginPassword}
-                  onChange={(e) => setLoginPassword(e.target.value)}
-                  placeholder="•••••"
-                  className={`w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl focus:ring-2 focus:outline-none font-mono text-slate-900 dark:text-white ${
-                    isMerchLogin ? 'focus:ring-fuchsia-500' : 'focus:ring-indigo-500'
-                  }`}
-                />
-              </div>
-
-              <div className="pt-2">
+            {authCheckStatus === 'unsupported' && (
+              <div className="p-4 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl space-y-3 text-xs text-amber-900 dark:text-amber-200">
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="font-bold">Update Server Online Diperlukan</p>
+                    <p className="leading-relaxed text-[11px] opacity-90">
+                      {authCheckMessage ||
+                        'Server Online Anda belum mendukung login admin versi terbaru.'}
+                    </p>
+                  </div>
+                </div>
+                <ol className="list-decimal list-inside space-y-1 text-[11px] leading-relaxed pl-1">
+                  <li>Buka halaman <strong>Server Online</strong> → <strong>Extensions → Apps Script</strong>.</li>
+                  <li>Salin isi terbaru file <code className="font-mono font-bold">google-apps-script.gs</code> lalu Save.</li>
+                  <li>Klik <strong>Deploy → Manage deployments → Edit → New version → Deploy</strong>.</li>
+                </ol>
                 <button
-                  type="submit"
-                  className={`w-full py-3 px-4 text-white font-extrabold text-xs rounded-xl shadow-md transition-all cursor-pointer inline-flex items-center justify-center gap-2 ${
-                    isMerchLogin
-                      ? 'bg-gradient-to-r from-fuchsia-600 to-purple-600 hover:from-fuchsia-700 hover:to-purple-700 shadow-fuchsia-600/25'
-                      : 'btn-gradient'
-                  }`}
+                  type="button"
+                  onClick={() => refreshAuthStatus(loginTargetRole)}
+                  className="w-full py-2 px-3 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5"
                 >
-                  <ShieldCheck className="w-4 h-4" />
-                  <span>{isMerchLogin ? 'Masuk Panel Admin Merchandise' : 'Masuk Panel Admin PCB'}</span>
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Cek Ulang Koneksi</span>
                 </button>
               </div>
-            </form>
+            )}
+
+            {(authCheckStatus === 'ready' || authCheckStatus === 'not_configured') && (
+              <>
+                {authCheckStatus === 'not_configured' && (
+                  <div className="p-3 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 rounded-xl border border-amber-200 dark:border-amber-800 text-[11px] leading-relaxed flex items-start gap-2">
+                    <Server className="w-4 h-4 shrink-0 text-amber-600 mt-0.5" />
+                    <span>
+                      Akun <strong className="font-mono">{loginTargetRole}</strong> di <strong>Server Online</strong> masih kosong. Silakan isi kolom{' '}
+                      <code className="font-mono font-bold">username</code> &amp;{' '}
+                      <code className="font-mono font-bold">password</code> di Server Online Anda, lalu login di bawah ini.
+                    </span>
+                  </div>
+                )}
+
+                {loginError && (
+                  <div className="p-3 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 rounded-xl border border-rose-200 dark:border-rose-800 text-xs flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
+                    <span>{loginError}</span>
+                  </div>
+                )}
+
+                <form onSubmit={handleLoginSubmit} className="space-y-4 text-xs">
+                  <div className="space-y-1.5">
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300">
+                      {isMerchLogin ? 'Username Admin Merchandise' : 'Username Admin PCB'}
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      autoComplete="username"
+                      disabled={isSubmittingAuth}
+                      value={loginUsername}
+                      onChange={(e) => setLoginUsername(e.target.value)}
+                      placeholder={isMerchLogin ? 'Masukkan username Admin Merchandise...' : 'Masukkan username Admin PCB...'}
+                      className={`w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl focus:ring-2 focus:outline-none font-medium text-slate-900 dark:text-white ${
+                        isMerchLogin ? 'focus:ring-fuchsia-500' : 'focus:ring-indigo-500'
+                      }`}
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300">
+                      Password
+                    </label>
+                    <input
+                      type={showLoginPassword ? 'text' : 'password'}
+                      required
+                      autoComplete="current-password"
+                      disabled={isSubmittingAuth}
+                      value={loginPassword}
+                      onChange={(e) => setLoginPassword(e.target.value)}
+                      placeholder="••••••"
+                      className={`w-full px-3.5 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl focus:ring-2 focus:outline-none font-mono text-slate-900 dark:text-white ${
+                        isMerchLogin ? 'focus:ring-fuchsia-500' : 'focus:ring-indigo-500'
+                      }`}
+                    />
+                    <label className="inline-flex items-center gap-2 pt-1 text-[11px] font-medium text-slate-600 dark:text-slate-400 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={showLoginPassword}
+                        disabled={isSubmittingAuth}
+                        onChange={(e) => setShowLoginPassword(e.target.checked)}
+                        className={`w-3.5 h-3.5 rounded border-slate-300 dark:border-slate-600 cursor-pointer ${
+                          isMerchLogin ? 'accent-fuchsia-600' : 'accent-indigo-600'
+                        }`}
+                      />
+                      <span>Tampilkan password</span>
+                    </label>
+                  </div>
+
+                  <div className="pt-2">
+                    <button
+                      type="submit"
+                      disabled={isSubmittingAuth}
+                      className={`w-full py-3 px-4 text-white font-extrabold text-xs rounded-xl shadow-md transition-all cursor-pointer inline-flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed ${
+                        isMerchLogin
+                          ? 'bg-gradient-to-r from-fuchsia-600 to-purple-600 hover:from-fuchsia-700 hover:to-purple-700 shadow-fuchsia-600/25'
+                          : 'btn-gradient'
+                      }`}
+                    >
+                      {isSubmittingAuth ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>Memverifikasi...</span>
+                        </>
+                      ) : (
+                        <>
+                          <ShieldCheck className="w-4 h-4" />
+                          <span>{isMerchLogin ? 'Masuk Panel Admin Merchandise' : 'Masuk Panel Admin PCB'}</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </form>
+              </>
+            )}
 
             <div className="text-center pt-2 border-t border-slate-100 dark:border-slate-700">
               <button
@@ -1961,7 +2542,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                       : 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800'
                   }`}
                 >
-                  {isMerch ? 'DeltaA' : 'DeltaC'}
+                  {adminUsername || (isMerch ? 'Admin Merch' : 'Admin PCB')}
                 </span>
                 <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
@@ -1977,6 +2558,22 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0 flex-wrap">
+            {/* New Order Notification Bell */}
+            {unreadNewOrders.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setDismissedNotifBanner(false)}
+                className="relative inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-extrabold text-amber-800 dark:text-amber-200 bg-amber-100 dark:bg-amber-950/80 hover:bg-amber-200 dark:hover:bg-amber-900/70 rounded-xl border border-amber-300 dark:border-amber-700 transition-colors cursor-pointer"
+                title={`${unreadNewOrders.length} pemesan baru masuk`}
+              >
+                <span className="relative flex items-center">
+                  <Bell className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 animate-bounce" />
+                  <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-rose-500 animate-ping" />
+                </span>
+                <span className="font-mono">{unreadNewOrders.length} Baru</span>
+              </button>
+            )}
+
             {/* Compact Reports Dropdown */}
             <div className="relative">
               <button
@@ -2072,12 +2669,25 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
             <button
               type="button"
+              onClick={handleOpenAccountModal}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-700/70 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl border border-slate-200 dark:border-slate-600 transition-colors cursor-pointer"
+              title="Ubah Username atau Password Admin di Server Online"
+            >
+              <KeyRound className="w-3.5 h-3.5 text-slate-500 dark:text-slate-300" />
+              <span>Akun</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => {
-                sessionStorage.removeItem('admin_logged_in');
-                sessionStorage.removeItem('admin_logged_in_role');
                 setAdminRole(null);
+                setAdminUsername('');
+                setAdminToken('');
                 setLoginUsername('');
                 setLoginPassword('');
+                setShowLoginPassword(false);
+                setVerifiedTransition(null);
+                setIsAccountModalOpen(false);
               }}
               className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-bold text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/60 hover:bg-rose-100 dark:hover:bg-rose-900 rounded-xl border border-rose-200 dark:border-rose-800 transition-colors cursor-pointer"
               title="Keluar / Logout dari sesi admin"
@@ -2088,6 +2698,83 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Real-time New Order Notification Banner */}
+      {unreadNewOrders.length > 0 && !dismissedNotifBanner && (
+        <div className="bg-gradient-to-r from-amber-50 via-emerald-50/70 to-indigo-50/70 dark:from-amber-950/50 dark:via-emerald-950/40 dark:to-indigo-950/40 rounded-2xl border border-amber-300 dark:border-amber-700/80 p-3.5 sm:p-4 shadow-sm space-y-2.5 animate-in fade-in duration-200">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0 shadow-sm relative">
+                <Bell className="w-4 h-4 animate-bounce" />
+                <span className="absolute -top-1 -right-1 min-w-4 h-4 px-1 rounded-full bg-rose-600 text-[10px] font-mono font-extrabold text-white flex items-center justify-center">
+                  {unreadNewOrders.length}
+                </span>
+              </div>
+              <div className="min-w-0">
+                <div className="font-extrabold text-xs sm:text-sm text-slate-900 dark:text-white flex items-center gap-1.5 flex-wrap">
+                  <span>Pemesan Baru Masuk!</span>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                    {unreadNewOrders.length} PO Baru
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                  Pesanan terbaru siap diverifikasi di daftar pesanan.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleJumpToNewOrders}
+                className="px-3 py-1.5 rounded-xl text-xs font-extrabold text-white bg-indigo-600 hover:bg-indigo-700 transition-colors cursor-pointer inline-flex items-center gap-1.5 shadow-2xs"
+              >
+                <BadgeCheck className="w-3.5 h-3.5" />
+                <span>Lihat Pesanan</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleMarkNewOrdersRead}
+                className="px-2.5 py-1.5 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 bg-white/80 dark:bg-slate-800/80 hover:bg-white dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700 transition-colors cursor-pointer"
+                title="Tandai semua sudah dibaca"
+              >
+                Tandai Dibaca
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 border-t border-amber-200/70 dark:border-amber-800/60">
+            {unreadNewOrders.slice(0, 4).map((newOrd) => {
+              const totalTransfer =
+                (newOrd.totalPrice || 0) +
+                parseInt((newOrd.poNumber || '001').replace(/\D/g, '').slice(-3) || '1', 10);
+              return (
+                <div
+                  key={newOrd.id}
+                  className="px-3 py-2 rounded-xl bg-white/90 dark:bg-slate-900/75 border border-slate-200/80 dark:border-slate-700/80 flex items-center justify-between gap-2 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono font-extrabold text-[11px] text-indigo-600 dark:text-indigo-400">
+                        {newOrd.poNumber}
+                      </span>
+                      <span className="font-bold text-slate-900 dark:text-white truncate">
+                        {newOrd.customerName || 'Pembeli'}
+                      </span>
+                    </div>
+                    <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                      {(newOrd.items || []).map((i) => `${i.name} (${i.quantity}x)`).join(', ') || 'Pesanan PO'}
+                    </div>
+                  </div>
+                  <span className="font-mono font-bold text-[11px] text-emerald-600 dark:text-emerald-400 shrink-0">
+                    Rp {totalTransfer.toLocaleString('id-ID')}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Symmetrical Proportional KPI Strip (5 equal columns on desktop, 2+2+1 on mobile) */}
       <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
@@ -2319,8 +3006,8 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-white/40 dark:hover:bg-slate-700/50'
           }`}
         >
-          <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
-          <span className="truncate">Sheets</span>
+          <Server className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+          <span className="truncate">Server Online</span>
         </button>
       </div>
 
@@ -3510,82 +4197,195 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         <form onSubmit={handleSaveAll} className="space-y-6 animate-in fade-in duration-150">
         
         {/* BAGIAN 1: KELOLA HARGA & STOK BARANG */}
-        <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700/80 p-5 sm:p-6 shadow-sm space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-700 gap-3">
-            <div className="flex items-center gap-2">
-              <Package className="w-5 h-5 text-indigo-600" />
-              <div>
-                <h2 className="font-bold text-sm sm:text-base text-slate-900 dark:text-white">
-                  1. Pengaturan Harga &amp; Stok Barang Katalog
+        <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700/80 p-4 sm:p-5 shadow-sm space-y-3.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-700 gap-2.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <Package className="w-5 h-5 text-indigo-600 shrink-0" />
+              <div className="min-w-0">
+                <h2 className="font-bold text-sm sm:text-base text-slate-900 dark:text-white flex items-center gap-2 flex-wrap">
+                  <span>1. Katalog Produk, Harga &amp; Stok</span>
+                  <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-900 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                    {formData.products.length} produk
+                  </span>
                 </h2>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Kelola nama, harga, stok, dan ketersediaan barang. Perubahan stok akan disinkronkan otomatis.
+                  Klik baris produk untuk membuka detail edit harga, ukuran, stok, dan gambar.
                 </p>
               </div>
             </div>
             
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+              {formData.products.length > 1 && (() => {
+                const allExpanded = formData.products.every((p) => expandedProductIds[p.id]);
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (allExpanded) {
+                        setExpandedProductIds({});
+                      } else {
+                        const next: Record<string, boolean> = {};
+                        formData.products.forEach((p) => {
+                          next[p.id] = true;
+                        });
+                        setExpandedProductIds(next);
+                      }
+                    }}
+                    className="px-2.5 py-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl border border-slate-200 dark:border-slate-700 inline-flex items-center gap-1 cursor-pointer transition-colors"
+                  >
+                    {allExpanded ? (
+                      <>
+                        <ChevronUp className="w-3.5 h-3.5" />
+                        <span>Tutup Semua</span>
+                      </>
+                    ) : (
+                      <>
+                        <ChevronDown className="w-3.5 h-3.5" />
+                        <span>Buka Semua</span>
+                      </>
+                    )}
+                  </button>
+                );
+              })()}
               <button
                 type="button"
                 onClick={handleAddProduct}
                 className="px-3 py-1.5 text-xs font-bold text-white rounded-xl border border-white/10 inline-flex items-center gap-1 cursor-pointer btn-gradient"
               >
                 <Plus className="w-3.5 h-3.5" />
-                <span>Tambah Produk Baru</span>
+                <span>Tambah Produk</span>
               </button>
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {formData.products.map((prod, idx) => {
+          {formData.products.length >= 4 && (
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={productSearchQuery}
+                onChange={(e) => setProductSearchQuery(e.target.value)}
+                placeholder="Cari produk berdasarkan nama atau deskripsi..."
+                className="w-full pl-8 pr-8 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              />
+              {productSearchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setProductSearchQuery('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className={`grid grid-cols-1 ${formData.products.length > 1 ? 'md:grid-cols-2' : ''} gap-3 items-stretch`}>
+            {formData.products
+              .map((prod, idx) => ({ prod, idx }))
+              .filter(({ prod }) => {
+                const q = productSearchQuery.trim().toLowerCase();
+                if (!q) return true;
+                return (
+                  (prod.name || '').toLowerCase().includes(q) ||
+                  (prod.description || '').toLowerCase().includes(q)
+                );
+              })
+              .map(({ prod, idx }) => {
               const isOutOfStock = prod.stock === 0;
               const isLowStock = prod.stock > 0 && prod.stock <= 5;
+              const isExpanded = Boolean(expandedProductIds[prod.id]);
               const prodStat = productSalesSummary.list.find(
                 (s) => s.name.trim().toUpperCase() === prod.name.trim().toUpperCase()
               );
+              const isDefaultKaosThumb =
+                isMerch &&
+                (prod.id === 'kaos_waveid' || (prod.name || '').toLowerCase().includes('kaos'));
+              const thumbImg = prod.imageUrl || (isDefaultKaosThumb ? kaosWaveDesignImg : '');
+              const sizeCount = Array.isArray(prod.sizes) ? prod.sizes.filter(Boolean).length : 0;
 
               return (
                 <div
                   key={prod.id}
-                  className={`p-4 rounded-xl border transition-all ${
+                  className={`h-full flex flex-col rounded-xl border transition-all overflow-hidden ${
+                    isExpanded ? 'md:col-span-2' : ''
+                  } ${
                     prod.isActive
-                      ? 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-700 shadow-xs'
+                      ? isExpanded
+                        ? 'bg-slate-50 dark:bg-slate-900 border-indigo-300 dark:border-indigo-700/80 shadow-xs'
+                        : 'bg-slate-50/70 dark:bg-slate-900/70 border-slate-200 dark:border-slate-700/80 hover:border-slate-300 dark:hover:border-slate-600'
                       : 'bg-slate-100/60 dark:bg-slate-900/40 border-slate-200 dark:border-slate-800 opacity-70'
                   }`}
                 >
-                  {/* Card Title & Status Switch */}
-                  <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-700 gap-2">
-                    <div className="flex-1 pr-2">
-                      <input
-                        type="text"
-                        value={prod.name}
-                        onChange={(e) => handleProductChange(idx, 'name', e.target.value)}
-                        className="font-bold text-sm text-slate-900 dark:text-white bg-transparent border-b border-dashed border-slate-300 dark:border-slate-700 focus:outline-none focus:border-indigo-500 w-full"
-                        placeholder="Nama Produk..."
-                      />
-                      <div className="mt-1 flex items-center gap-1.5 flex-wrap">
-                        {isOutOfStock ? (
-                          <span className="px-2 py-0.5 text-[10px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300 rounded border border-rose-200 dark:border-rose-900">
-                            Stok Habis (0)
+                  {/* Compact Uniform Accordion Header */}
+                  <div
+                    onClick={() =>
+                      setExpandedProductIds((prev) => ({ ...prev, [prod.id]: !prev[prod.id] }))
+                    }
+                    className={`px-3.5 py-2.5 flex items-center justify-between gap-2.5 cursor-pointer select-none ${
+                      !isExpanded ? 'flex-1 min-h-[66px]' : ''
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                      {thumbImg ? (
+                        <img
+                          src={thumbImg}
+                          alt={prod.name}
+                          className="w-9 h-9 rounded-lg object-cover border border-slate-200 dark:border-slate-700 bg-slate-900 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-9 h-9 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 border border-indigo-100 dark:border-indigo-900/60 flex items-center justify-center text-indigo-500 shrink-0">
+                          <Package className="w-4 h-4" />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            title={prod.name || 'Produk Tanpa Nama'}
+                            className="font-bold text-xs sm:text-sm text-slate-900 dark:text-white truncate"
+                          >
+                            {prod.name || 'Produk Tanpa Nama'}
                           </span>
-                        ) : isLowStock ? (
-                          <span className="px-2 py-0.5 text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 rounded border border-amber-200 dark:border-amber-900">
-                            Stok Menipis ({prod.stock})
+                          <span className="px-1.5 py-0.5 text-[10px] font-mono font-bold bg-indigo-600/10 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 rounded whitespace-nowrap shrink-0">
+                            {formatProductPriceBadge(prod)}
                           </span>
-                        ) : (
-                          <span className="px-2 py-0.5 text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300 rounded border border-emerald-200 dark:border-emerald-900">
-                            Tersedia ({prod.stock} unit)
+                        </div>
+                        <div className="mt-1 flex items-center gap-1.5 text-[10px] whitespace-nowrap overflow-hidden">
+                          {isOutOfStock ? (
+                            <span className="font-bold text-rose-600 dark:text-rose-400 shrink-0">
+                              Habis
+                            </span>
+                          ) : isLowStock ? (
+                            <span className="font-bold text-amber-600 dark:text-amber-400 shrink-0">
+                              Stok: {prod.stock}
+                            </span>
+                          ) : (
+                            <span className="font-semibold text-emerald-600 dark:text-emerald-400 shrink-0">
+                              Stok: {prod.stock}
+                            </span>
+                          )}
+                          <span className="text-slate-300 dark:text-slate-700 shrink-0">•</span>
+                          <span className="text-slate-500 dark:text-slate-400 truncate">
+                            PO: {prodStat?.totalQty || 0} ({prodStat?.paidQty || 0} Lunas)
                           </span>
-                        )}
-                        <span className="px-2 py-0.5 text-[10px] font-bold bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300 rounded border border-indigo-200 dark:border-indigo-900">
-                          Ter-PO: {prodStat?.totalQty || 0} unit ({prodStat?.paidQty || 0} Lunas)
-                        </span>
+                          {sizeCount > 0 && (
+                            <>
+                              <span className="text-slate-300 dark:text-slate-700 shrink-0">•</span>
+                              <span className="font-semibold text-fuchsia-600 dark:text-fuchsia-400 shrink-0">
+                                {sizeCount} ukuran
+                              </span>
+                            </>
+                          )}
+                        </div>
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2">
-                      <label className="flex items-center gap-1.5 cursor-pointer select-none">
-                        <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    <div
+                      className="flex items-center gap-1 sm:gap-1.5 shrink-0"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <label className="flex items-center gap-1 cursor-pointer select-none" title={prod.isActive ? 'Produk aktif' : 'Produk nonaktif'}>
+                        <span className="hidden lg:inline text-[10px] font-semibold text-slate-500 dark:text-slate-400">
                           {prod.isActive ? 'Aktif' : 'Off'}
                         </span>
                         <input
@@ -3594,57 +4394,102 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                           onChange={(e) => handleProductChange(idx, 'isActive', e.target.checked)}
                           className="sr-only peer"
                         />
-                        <div className="w-9 h-5 bg-slate-300 dark:bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 dark:after:border-slate-700 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-emerald-600 relative"></div>
+                        <div className="w-8 h-4.5 bg-slate-300 dark:bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-slate-300 dark:after:border-slate-700 after:border after:rounded-full after:h-3.5 after:w-3.5 after:transition-all peer-checked:bg-emerald-600 relative"></div>
                       </label>
 
                       <button
                         type="button"
                         onClick={() => handleDeleteProduct(prod)}
-                        className="p-1.5 text-rose-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 rounded-lg transition-colors cursor-pointer"
+                        className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 rounded-lg transition-colors cursor-pointer"
                         title={`Hapus ${prod.name}`}
                       >
-                        <Trash2 className="w-4 h-4" />
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedProductIds((prev) => ({ ...prev, [prod.id]: !prev[prod.id] }))
+                        }
+                        className="p-1.5 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 transition-colors cursor-pointer"
+                        title={isExpanded ? 'Tutup detail' : 'Edit detail produk'}
+                      >
+                        {isExpanded ? (
+                          <ChevronUp className="w-4 h-4" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4" />
+                        )}
                       </button>
                     </div>
                   </div>
 
-                  {/* Input Fields */}
-                  <div className="space-y-3 pt-3">
-                    {/* Harga Satuan */}
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                        Harga Satuan (Rp) *
-                      </label>
-                      <div className="relative">
-                        <span className="absolute left-3 top-2 font-mono text-slate-400 font-bold text-xs">
-                          Rp
-                        </span>
+                  {/* Expanded Editor Body */}
+                  {isExpanded && (
+                  <div className="px-3.5 pb-4 pt-3 border-t border-slate-200 dark:border-slate-700/80 space-y-3.5">
+                    {/* Nama & Deskripsi side-by-side */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Nama Produk *
+                        </label>
                         <input
-                          type="number"
-                          min="0"
-                          step="10"
-                          value={prod.price}
-                          onChange={(e) =>
-                            handleProductChange(
-                              idx,
-                              'price',
-                              Math.max(0, Number(e.target.value) || 0)
-                            )
-                          }
-                          className="w-full pl-9 pr-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-mono font-bold text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none text-slate-900 dark:text-white"
+                          type="text"
+                          value={prod.name}
+                          onChange={(e) => handleProductChange(idx, 'name', e.target.value)}
+                          className="w-full px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-bold text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none text-slate-900 dark:text-white"
+                          placeholder="Nama Produk..."
                         />
                       </div>
-                      <span className="text-[10px] text-slate-400 mt-0.5 block">
-                        Format: Rp {prod.price.toLocaleString('id-ID')}
-                      </span>
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                          Deskripsi Singkat
+                        </label>
+                        <input
+                          type="text"
+                          value={prod.description}
+                          onChange={(e) => handleProductChange(idx, 'description', e.target.value)}
+                          className="w-full px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none text-slate-900 dark:text-white"
+                          placeholder="Keterangan barang..."
+                        />
+                      </div>
                     </div>
 
-                    {/* Stok Gudang */}
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                        Stok Barang Tersedia (Unit) *
-                      </label>
-                      <div className="flex items-center gap-1.5">
+                    {/* Harga Satuan, Stok, & Maks per Pembeli dalam 3 kolom */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      {/* Harga Satuan */}
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Harga Dasar (Rp) *
+                        </label>
+                        <div className="relative">
+                          <span className="absolute left-2.5 top-1.5 font-mono text-slate-400 font-bold text-xs">
+                            Rp
+                          </span>
+                          <input
+                            type="number"
+                            min="0"
+                            step="10"
+                            value={prod.price}
+                            onChange={(e) =>
+                              handleProductChange(
+                                idx,
+                                'price',
+                                Math.max(0, Number(e.target.value) || 0)
+                              )
+                            }
+                            className="w-full pl-8 pr-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-mono font-bold text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none text-slate-900 dark:text-white"
+                          />
+                        </div>
+                        <span className="text-[10px] text-slate-400 mt-0.5 block">
+                          Rp {prod.price.toLocaleString('id-ID')}
+                        </span>
+                      </div>
+
+                      {/* Stok Gudang */}
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Stok Tersedia (Unit) *
+                        </label>
                         <input
                           type="number"
                           min="0"
@@ -3656,134 +4501,252 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                               Math.max(0, Number(e.target.value) || 0)
                             )
                           }
-                          className="w-full px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-mono font-bold text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none text-center text-slate-900 dark:text-white"
+                          className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-mono font-bold text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none text-center text-slate-900 dark:text-white"
                         />
-                      </div>
-
-                      {/* Quick stock shortcuts */}
-                      <div className="flex items-center gap-1 mt-1 text-[10px]">
-                        <button
-                          type="button"
-                          onClick={() => handleStockAdjust(idx, +10)}
-                          className="px-2 py-0.5 rounded font-mono font-bold transition-colors cursor-pointer btn-gradient"
-                          title="Tambah 10 unit"
-                        >
-                          +10
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleStockAdjust(idx, +50)}
-                          className="px-2 py-0.5 rounded font-mono font-bold transition-colors cursor-pointer btn-gradient"
-                          title="Tambah 50 unit"
-                        >
-                          +50
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleStockAdjust(idx, +100)}
-                          className="px-2 py-0.5 rounded font-mono font-bold transition-colors cursor-pointer btn-gradient"
-                          title="Tambah 100 unit"
-                        >
-                          +100
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleProductChange(idx, 'stock', 0)}
-                          className="px-2 py-0.5 rounded font-mono font-bold transition-colors cursor-pointer btn-gradient"
-                          title="Kosongkan stok"
-                        >
-                          Habiskan
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Batas Maksimal Pesan */}
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                        Batas Maksimal Pesan per Pembeli *
-                      </label>
-                      <input
-                        type="number"
-                        min="1"
-                        max="999"
-                        value={prod.maxPerOrder}
-                        onChange={(e) =>
-                          handleProductChange(
-                            idx,
-                            'maxPerOrder',
-                            Math.max(1, Number(e.target.value) || 1)
-                          )
-                        }
-                        className="w-full px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-mono font-bold text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none text-center text-slate-900 dark:text-white"
-                      />
-                    </div>
-
-                    {/* Deskripsi */}
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
-                        Deskripsi Singkat:
-                      </label>
-                      <input
-                        type="text"
-                        value={prod.description}
-                        onChange={(e) => handleProductChange(idx, 'description', e.target.value)}
-                        className="w-full px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none text-slate-900 dark:text-white"
-                        placeholder="Keterangan barang..."
-                      />
-                    </div>
-
-                    {/* Varian Ukuran (Opsional, misal S, M, L, XL, XXL untuk Kaos) */}
-                    <div>
-                      <div className="flex items-center justify-between gap-2 mb-1">
-                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-                          Varian Ukuran (Opsional, pisahkan koma):
-                        </label>
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center gap-1 mt-1 text-[10px] flex-wrap">
                           <button
                             type="button"
-                            onClick={() => {
-                              const preset = ['S', 'M', 'L', 'XL', 'XXL'];
-                              setSizeInputDrafts((prev) => ({ ...prev, [prod.id]: preset.join(', ') }));
-                              handleProductChange(idx, 'sizes', preset);
-                            }}
-                            className="px-1.5 py-0.5 rounded bg-fuchsia-100 dark:bg-fuchsia-950/70 text-fuchsia-700 dark:text-fuchsia-300 border border-fuchsia-200 dark:border-fuchsia-800 text-[10px] font-bold hover:bg-fuchsia-200 cursor-pointer"
+                            onClick={() => handleStockAdjust(idx, +10)}
+                            className="px-1.5 py-0.5 rounded font-mono font-bold cursor-pointer btn-gradient"
+                            title="Tambah 10 unit"
                           >
-                            Isi S–XXL
+                            +10
                           </button>
-                          {(prod.sizes && prod.sizes.length > 0) && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSizeInputDrafts((prev) => ({ ...prev, [prod.id]: '' }));
-                                handleProductChange(idx, 'sizes', []);
-                              }}
-                              className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-300 dark:border-slate-700 text-[10px] font-bold hover:bg-slate-200 cursor-pointer"
-                            >
-                              Hapus Ukuran
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => handleStockAdjust(idx, +50)}
+                            className="px-1.5 py-0.5 rounded font-mono font-bold cursor-pointer btn-gradient"
+                            title="Tambah 50 unit"
+                          >
+                            +50
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleStockAdjust(idx, +100)}
+                            className="px-1.5 py-0.5 rounded font-mono font-bold cursor-pointer btn-gradient"
+                            title="Tambah 100 unit"
+                          >
+                            +100
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleProductChange(idx, 'stock', 0)}
+                            className="px-1.5 py-0.5 rounded font-mono font-bold bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 hover:bg-rose-100 hover:text-rose-700 cursor-pointer"
+                            title="Kosongkan stok"
+                          >
+                            0
+                          </button>
                         </div>
                       </div>
-                      <input
-                        type="text"
-                        value={
-                          prod.id in sizeInputDrafts
-                            ? sizeInputDrafts[prod.id]
-                            : (prod.sizes || []).join(', ')
-                        }
-                        onChange={(e) => {
-                          const raw = e.target.value;
-                          setSizeInputDrafts((prev) => ({ ...prev, [prod.id]: raw }));
-                          const parsed = raw
-                            .split(',')
-                            .map((s) => s.trim())
-                            .filter(Boolean);
-                          handleProductChange(idx, 'sizes', parsed);
-                        }}
-                        className="w-full px-3 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono focus:ring-2 focus:ring-fuchsia-500 focus:outline-none text-slate-900 dark:text-white"
-                        placeholder="Kosongkan jika tanpa ukuran, atau isi: S, M, L, XL, XXL"
-                      />
+
+                      {/* Batas Maksimal Pesan */}
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          Maks / Pembeli *
+                        </label>
+                        <input
+                          type="number"
+                          min="1"
+                          max="999"
+                          value={prod.maxPerOrder}
+                          onChange={(e) =>
+                            handleProductChange(
+                              idx,
+                              'maxPerOrder',
+                              Math.max(1, Number(e.target.value) || 1)
+                            )
+                          }
+                          className="w-full px-2.5 py-1.5 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-lg font-mono font-bold text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none text-center text-slate-900 dark:text-white"
+                        />
+                      </div>
                     </div>
+
+                    {/* Varian Ukuran & Harga (Terpadu) */}
+                    {(() => {
+                      const sizesList = Array.isArray(prod.sizes) ? prod.sizes : [];
+                      const hasSizes = sizesList.length > 0;
+                      const hasCustomSizePrices = Boolean(
+                        prod.sizePrices && Object.keys(prod.sizePrices).length > 0
+                      );
+                      const draft = newSizeDrafts[prod.id] || { label: '', price: '' };
+
+                      return (
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                              Varian Ukuran &amp; Harga (Opsional):
+                            </label>
+                            <div className="flex items-center gap-1 flex-wrap">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleApplySizePreset(idx, ['S', 'M', 'L', 'XL', 'XXL'])
+                                }
+                                className="px-1.5 py-0.5 rounded bg-fuchsia-100 dark:bg-fuchsia-950/70 text-fuchsia-700 dark:text-fuchsia-300 border border-fuchsia-200 dark:border-fuchsia-800 text-[10px] font-bold hover:bg-fuchsia-200 cursor-pointer"
+                              >
+                                S–XXL
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleApplySizePreset(idx, ['S', 'M', 'L', 'XL', 'XXL', '3XL'])
+                                }
+                                className="px-1.5 py-0.5 rounded bg-fuchsia-100 dark:bg-fuchsia-950/70 text-fuchsia-700 dark:text-fuchsia-300 border border-fuchsia-200 dark:border-fuchsia-800 text-[10px] font-bold hover:bg-fuchsia-200 cursor-pointer"
+                              >
+                                S–3XL
+                              </button>
+                              {hasCustomSizePrices && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleProductChange(idx, 'sizePrices', undefined)}
+                                  className="px-1.5 py-0.5 rounded bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-300 dark:border-slate-700 text-[10px] font-bold hover:bg-slate-100 cursor-pointer"
+                                  title="Samakan semua ukuran ke harga dasar"
+                                >
+                                  Samakan Harga
+                                </button>
+                              )}
+                              {hasSizes && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleApplySizePreset(idx, [])}
+                                  className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-rose-600 dark:text-rose-400 border border-slate-300 dark:border-slate-700 text-[10px] font-bold hover:bg-rose-50 dark:hover:bg-rose-950/50 cursor-pointer"
+                                >
+                                  Hapus Semua
+                                </button>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="p-2.5 rounded-xl bg-slate-100/70 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/80 space-y-2">
+                            {hasSizes && (
+                              <div className="space-y-1.5">
+                                <div className="hidden sm:grid sm:grid-cols-12 gap-2 px-1 text-[10px] font-semibold text-slate-500 dark:text-slate-400">
+                                  <span className="col-span-6">Nama Ukuran / Varian</span>
+                                  <span className="col-span-5">Harga (Rp)</span>
+                                  <span className="col-span-1 text-right"></span>
+                                </div>
+                                {sizesList.map((sz, sIdx) => {
+                                  const customVal = prod.sizePrices?.[sz];
+                                  const isOverridden =
+                                    customVal !== undefined && customVal !== prod.price;
+                                  return (
+                                    <div
+                                      key={`${prod.id}-sz-${sIdx}`}
+                                      className={`grid grid-cols-12 gap-1.5 items-center p-1.5 rounded-lg border bg-white dark:bg-slate-900 ${
+                                        isOverridden
+                                          ? 'border-fuchsia-400 dark:border-fuchsia-600'
+                                          : 'border-slate-200 dark:border-slate-700'
+                                      }`}
+                                    >
+                                      <input
+                                        type="text"
+                                        value={sz}
+                                        onChange={(e) =>
+                                          handleRenameSizeRow(idx, sIdx, e.target.value)
+                                        }
+                                        placeholder="Contoh: XL / XXL Panjang"
+                                        className="col-span-12 sm:col-span-6 w-full min-w-0 px-2 py-1 rounded-md bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold text-slate-900 dark:text-white focus:outline-none focus:border-fuchsia-500"
+                                      />
+                                      <div className="col-span-10 sm:col-span-5 flex items-center gap-1 px-2 py-1 rounded-md bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 focus-within:border-fuchsia-500">
+                                        <span className="text-[10px] font-semibold text-slate-400 shrink-0 select-none">
+                                          Rp
+                                        </span>
+                                        <input
+                                          type="number"
+                                          min="0"
+                                          step="1000"
+                                          value={customVal !== undefined ? customVal : ''}
+                                          onChange={(e) =>
+                                            handleSizePriceChange(idx, sz, e.target.value)
+                                          }
+                                          placeholder={String(prod.price)}
+                                          className="w-full min-w-0 bg-transparent text-xs font-mono font-bold text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none"
+                                        />
+                                      </div>
+                                      <div className="col-span-2 sm:col-span-1 flex justify-end">
+                                        <button
+                                          type="button"
+                                          onClick={() => handleRemoveSizeRow(idx, sIdx)}
+                                          className="p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 transition-colors cursor-pointer"
+                                          title={`Hapus ukuran ${sz}`}
+                                        >
+                                          <X className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+
+                            {/* Quick-Add Row */}
+                            <div className="grid grid-cols-12 gap-1.5 items-center pt-1">
+                              <input
+                                type="text"
+                                value={draft.label}
+                                onChange={(e) =>
+                                  setNewSizeDrafts((prev) => ({
+                                    ...prev,
+                                    [prod.id]: { ...draft, label: e.target.value },
+                                  }))
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    handleAddSizeRow(idx, prod.id);
+                                  }
+                                }}
+                                placeholder={
+                                  hasSizes
+                                    ? 'Tambah ukuran baru (misal: 3XL / L Panjang)...'
+                                    : 'Tambah ukuran (misal: S, M, L atau klik S–XXL)...'
+                                }
+                                className="col-span-12 sm:col-span-6 w-full min-w-0 px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-600 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:border-fuchsia-500"
+                              />
+                              <div className="col-span-8 sm:col-span-4 flex items-center gap-1 px-2 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-600 focus-within:border-fuchsia-500">
+                                <span className="text-[10px] font-semibold text-slate-400 shrink-0 select-none">
+                                  Rp
+                                </span>
+                                <input
+                                  type="number"
+                                  min="0"
+                                  step="1000"
+                                  value={draft.price}
+                                  onChange={(e) =>
+                                    setNewSizeDrafts((prev) => ({
+                                      ...prev,
+                                      [prod.id]: { ...draft, price: e.target.value },
+                                    }))
+                                  }
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      handleAddSizeRow(idx, prod.id);
+                                    }
+                                  }}
+                                  placeholder={String(prod.price)}
+                                  className="w-full min-w-0 bg-transparent text-xs font-mono font-bold text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none"
+                                />
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleAddSizeRow(idx, prod.id)}
+                                disabled={!draft.label.trim()}
+                                className="col-span-4 sm:col-span-2 py-1.5 px-2 rounded-lg bg-fuchsia-600 hover:bg-fuchsia-700 disabled:opacity-40 text-white text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer disabled:cursor-not-allowed transition-colors"
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>Tambah</span>
+                              </button>
+                            </div>
+
+                            <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-tight">
+                              Kosongkan kolom harga jika sama dengan harga dasar (Rp{' '}
+                              {prod.price.toLocaleString('id-ID')}). Ubah nama atau harga langsung di tiap baris.
+                            </p>
+                          </div>
+                        </div>
+                      );
+                    })()}
 
                     {/* Upload / Ganti Gambar Desain Produk */}
                     {(() => {
@@ -3879,7 +4842,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                                   )}
                                 </div>
                                 <p className="text-[10px] text-slate-400 leading-tight">
-                                  JPG/PNG/WEBP, otomatis dikompres &amp; disinkronkan ke Google Sheets setelah disimpan.
+                                  JPG/PNG/WEBP, otomatis dikompres &amp; disinkronkan ke Server Online setelah disimpan.
                                 </p>
                               </div>
                             </div>
@@ -3966,6 +4929,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                       );
                     })()}
                   </div>
+                  )}
                 </div>
               );
             })}
@@ -4450,12 +5414,12 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             <div className="p-4 bg-amber-50 dark:bg-amber-950/50 border border-amber-300 dark:border-amber-800 rounded-2xl text-xs text-amber-900 dark:text-amber-200 space-y-1.5">
               <div className="font-extrabold flex items-center gap-2 text-amber-800 dark:text-amber-300">
                 <AlertTriangle className="w-4 h-4 shrink-0" />
-                <span>Perlu Update Google Apps Script (1x Saja) untuk Tab Merchandise</span>
+                <span>Perlu Update Skrip Server Online (1x Saja) untuk Data Merchandise</span>
               </div>
               <p className="leading-relaxed">
-                Google Sheet Anda masih memakai script versi lama sehingga data Merchandise sementara disimpan aman secara lokal (data PCB tetap terlindungi). Agar tab{' '}
+                Server Online Anda masih memakai skrip versi lama sehingga data Merchandise sementara disimpan aman secara lokal (data PCB tetap terlindungi). Agar tabel{' '}
                 <code className="font-mono font-bold">MerchOrders, MerchProducts, MerchDanaConfig, MerchWAConfig, MerchExpenses, MerchSettings</code>{' '}
-                aktif otomatis: buka Google Sheet → <b>Extensions → Apps Script</b> → tempel isi file <code className="font-mono font-bold">google-apps-script.gs</code> terbaru → klik <b>Deploy → Manage deployments → Edit (ikon pensil) → New version → Deploy</b>.
+                aktif otomatis: buka Server Online → <b>Extensions → Apps Script</b> → tempel isi file <code className="font-mono font-bold">google-apps-script.gs</code> terbaru → klik <b>Deploy → Manage deployments → Edit (ikon pensil) → New version → Deploy</b>.
               </p>
             </div>
           )}
@@ -4463,16 +5427,16 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700/80 p-5 sm:p-6 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-xl bg-indigo-100 dark:bg-indigo-950/80 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold shrink-0 shadow-2xs">
-                <FileSpreadsheet className="w-5 h-5" />
+                <Server className="w-5 h-5" />
               </div>
               <div>
                 <h2 className="font-extrabold text-base sm:text-lg text-slate-900 dark:text-white">
-                  {isMerch ? 'Koneksi Database Google Sheets (PO Merchandise)' : 'Koneksi Database Google Sheets (PO PCB)'}
+                  {isMerch ? 'Koneksi Database Server Online (PO Merchandise)' : 'Koneksi Database Server Online (PO PCB)'}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                   {isMerch
-                    ? 'Menggunakan tab khusus MerchOrders, MerchProducts, MerchDanaConfig, MerchWAConfig, MerchExpenses di Google Sheet yang sama.'
-                    : 'Gunakan Google Sheets sebagai database 100% gratis dan aman.'}
+                    ? 'Menggunakan tabel khusus MerchOrders, MerchProducts, MerchDanaConfig, MerchWAConfig, MerchExpenses di Server Online yang sama.'
+                    : 'Gunakan Server Online sebagai database cloud yang cepat, gratis, dan aman.'}
                 </p>
               </div>
             </div>
@@ -4481,7 +5445,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700/80 p-5 sm:p-6 shadow-sm space-y-5">
             <div>
               <label className="block text-xs font-bold text-slate-700 dark:text-slate-300 mb-1.5">
-                URL Web App Google Apps Script
+                URL Endpoint Server Online
               </label>
               <div className="flex flex-col sm:flex-row gap-2">
                 <input
@@ -4510,7 +5474,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 </button>
               </div>
               <p className="mt-2 text-[11px] text-slate-500 leading-relaxed">
-                Tempelkan URL Web App yang Anda dapatkan setelah melakukan <b>Deploy</b> pada Apps Script di Google Sheet Anda.
+                Tempelkan URL Web App yang Anda dapatkan setelah melakukan <b>Deploy</b> pada Server Online Anda.
               </p>
             </div>
 
@@ -4520,10 +5484,10 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 <div>
                   <h3 className="font-extrabold text-sm text-slate-900 dark:text-white flex items-center gap-2">
                     <Server className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-                    <span>Diagnostik Verifikasi Sinkronisasi (App State vs Google Sheets API)</span>
+                    <span>Diagnostik Verifikasi Sinkronisasi (Aplikasi vs Server Online)</span>
                   </h3>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    Mengambil JSON mentah dari Google Sheets API secara langsung dan membandingkannya dengan state aplikasi saat ini.
+                    Mengambil JSON mentah dari Server Online secara langsung dan membandingkannya dengan state aplikasi saat ini.
                   </p>
                 </div>
 
@@ -4533,20 +5497,20 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                     onClick={handleForcePushLocalToSheets}
                     disabled={syncingSheets || isVerifyingSync}
                     className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl transition-all cursor-pointer disabled:opacity-50"
-                    title="Kirim paksa pengaturan DANA, WA, dan Produk dari aplikasi ke Google Sheets"
+                    title="Kirim paksa pengaturan DANA, WA, dan Produk dari aplikasi ke Server Online"
                   >
                     <Upload className="w-3.5 h-3.5" />
-                    <span>Push App → Sheets</span>
+                    <span>Push App → Server</span>
                   </button>
                   <button
                     type="button"
                     onClick={handleManualSheetsSync}
                     disabled={syncingSheets || isVerifyingSync}
                     className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 rounded-xl transition-all border border-slate-300 dark:border-slate-600 cursor-pointer disabled:opacity-50"
-                    title="Tarik paksa data dari Google Sheets ke aplikasi"
+                    title="Tarik paksa data dari Server Online ke aplikasi"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>Pull Sheets → App</span>
+                    <span>Pull Server → App</span>
                   </button>
                 </div>
               </div>
@@ -4592,12 +5556,12 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                         {syncDiagReport.error ? (
                           <span>{syncDiagReport.error}</span>
                         ) : syncDiagReport.allMatched ? (
-                          <span>100% SINKRON: Seluruh pengaturan DANA, WA, Produk, dan Pesanan di Aplikasi sama persis dengan Google Sheets!</span>
+                          <span>100% SINKRON: Seluruh pengaturan DANA, WA, Produk, dan Pesanan di Aplikasi sama persis dengan Server Online!</span>
                         ) : (
                           <span>
-                            TERDETEKSI PERBEDAAN DATA: Beberapa pengaturan di Aplikasi belum sama dengan Google Sheets.
+                            TERDETEKSI PERBEDAAN DATA: Beberapa pengaturan di Aplikasi belum sama dengan Server Online.
                             {!syncDiagReport.hasSettingsSheet &&
-                              ' (Objek "settings" di Google Sheets masih kosong — pastikan Apps Script di-deploy versi terbaru lalu klik "Push App → Sheets").'}
+                              ' (Objek "settings" di Server Online masih kosong — pastikan skrip server di-deploy versi terbaru lalu klik "Push App → Server").'}
                           </span>
                         )}
                       </div>
@@ -4615,7 +5579,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                           <tr className="bg-slate-100 dark:bg-slate-900/90 text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-700">
                             <th className="py-2.5 px-3 font-bold">Parameter Pengaturan</th>
                             <th className="py-2.5 px-3 font-bold">State Aplikasi (Lokal)</th>
-                            <th className="py-2.5 px-3 font-bold">Google Sheets API (Cloud)</th>
+                            <th className="py-2.5 px-3 font-bold">Server Online (Cloud)</th>
                             <th className="py-2.5 px-3 font-bold text-center">Status</th>
                           </tr>
                         </thead>
@@ -4664,8 +5628,8 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                       className="text-[11px] font-bold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
                     >
                       {showRawDiagnosticJson
-                        ? '▼ Sembunyikan Raw JSON dari Google Sheets API'
-                        : '▶ Tampilkan Raw JSON dari Google Sheets API'}
+                        ? '▼ Sembunyikan Raw JSON dari Server Online'
+                        : '▶ Tampilkan Raw JSON dari Server Online'}
                     </button>
                     {showRawDiagnosticJson && (
                       <pre className="mt-2 p-3 bg-slate-950 text-emerald-400 rounded-xl text-[10px] font-mono overflow-x-auto max-h-72 border border-slate-800">
@@ -4676,7 +5640,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 </div>
               ) : (
                 <div className="p-4 rounded-xl bg-slate-50 dark:bg-slate-900/50 border border-dashed border-slate-300 dark:border-slate-700 text-center text-xs text-slate-500">
-                  Klik tombol <b>&quot;Cek &amp; Verifikasi Sinkronisasi&quot;</b> di atas untuk memeriksa apakah Nomor DANA, Nama DANA, dan Tujuan WhatsApp sudah tersimpan di Google Sheets Anda.
+                  Klik tombol <b>&quot;Cek &amp; Verifikasi Sinkronisasi&quot;</b> di atas untuk memeriksa apakah Nomor DANA, Nama DANA, dan Tujuan WhatsApp sudah tersimpan di Server Online Anda.
                 </div>
               )}
             </div>
@@ -4684,13 +5648,13 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             <div className="pt-4 border-t border-slate-100 dark:border-slate-700/50">
               <h3 className="font-bold text-xs text-slate-800 dark:text-slate-100 mb-3 flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-amber-500" />
-                Panduan Setup Cepat (Jika Sheet &quot;Settings&quot; Belum Muncul)
+                Panduan Setup Cepat Server Online
               </h3>
               <ol className="text-[11px] text-slate-600 dark:text-slate-400 space-y-2 list-decimal ml-4">
-                <li>Buka Google Sheets Anda, lalu klik menu <b>Extensions &gt; Apps Script</b>.</li>
+                <li>Buka database Server Online Anda, lalu klik menu <b>Extensions &gt; Apps Script</b>.</li>
                 <li>Pastikan seluruh kode dari file <code>google-apps-script.gs</code> sudah ditempelkan (terutama fungsi <code>saveSetting</code>).</li>
                 <li>Klik tombol <b>Deploy &gt; Manage deployments &gt; Edit (ikon pensil) &gt; Version: New version &gt; Deploy</b>.</li>
-                <li>Klik tombol <b>Push App → Sheets</b> di atas, lalu klik <b>Cek &amp; Verifikasi Sinkronisasi</b>.</li>
+                <li>Klik tombol <b>Push App → Server</b> di atas, lalu klik <b>Cek &amp; Verifikasi Sinkronisasi</b>.</li>
               </ol>
             </div>
           </div>
@@ -5742,17 +6706,26 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                             <select
                               value=""
                               onChange={(e) => {
+                                const rawVal = e.target.value;
+                                if (!rawVal) return;
+                                const [prodId, chosenSize] = rawVal.split('::');
                                 const selectedProd = formData.products.find(
-                                  (p) => p.id === e.target.value
+                                  (p) => p.id === prodId
                                 );
                                 if (selectedProd) {
                                   const nextItems = [...editOrderForm.items];
                                   const qty = Math.max(1, Number(nextItems[idx].quantity) || 1);
+                                  const unitPrice = chosenSize
+                                    ? getSizePrice(selectedProd, chosenSize)
+                                    : selectedProd.price;
                                   nextItems[idx] = {
                                     ...nextItems[idx],
-                                    name: selectedProd.name,
-                                    unitPrice: selectedProd.price,
-                                    subtotal: selectedProd.price * qty,
+                                    name: chosenSize
+                                      ? `${selectedProd.name} (Ukuran: ${chosenSize})`
+                                      : selectedProd.name,
+                                    size: chosenSize || undefined,
+                                    unitPrice,
+                                    subtotal: unitPrice * qty,
                                   };
                                   setEditOrderForm({ ...editOrderForm, items: nextItems });
                                 }
@@ -5760,11 +6733,24 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                               className="text-[10px] text-indigo-600 dark:text-indigo-400 bg-transparent font-semibold cursor-pointer focus:outline-none"
                             >
                               <option value="">Pilih dari Katalog...</option>
-                              {formData.products.map((p) => (
-                                <option key={p.id} value={p.id}>
-                                  {p.name} (Rp {p.price.toLocaleString('id-ID')})
-                                </option>
-                              ))}
+                              {formData.products.flatMap((p) => {
+                                const sizes = Array.isArray(p.sizes) ? p.sizes.filter(Boolean) : [];
+                                if (sizes.length > 0) {
+                                  return sizes.map((sz) => {
+                                    const sp = getSizePrice(p, sz);
+                                    return (
+                                      <option key={`${p.id}::${sz}`} value={`${p.id}::${sz}`}>
+                                        {p.name} ({sz}) — Rp {sp.toLocaleString('id-ID')}
+                                      </option>
+                                    );
+                                  });
+                                }
+                                return (
+                                  <option key={p.id} value={p.id}>
+                                    {p.name} (Rp {p.price.toLocaleString('id-ID')})
+                                  </option>
+                                );
+                              })}
                             </select>
                           )}
                         </div>
@@ -6710,6 +7696,181 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 Tutup
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Ubah Username & Password Admin (tersimpan di Google Sheet tab AdminUsers) */}
+      {isAccountModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4"
+          onClick={() => !isUpdatingAccount && setIsAccountModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-md bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-700 shadow-2xl p-5 sm:p-6 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center text-white shrink-0 ${
+                    isMerch ? 'bg-fuchsia-600' : 'bg-indigo-600'
+                  }`}
+                >
+                  <KeyRound className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-900 dark:text-white">
+                    Ubah Akun {isMerch ? 'Admin Merchandise' : 'Admin PCB'}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Perubahan langsung disimpan ke Server Online.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isUpdatingAccount}
+                onClick={() => setIsAccountModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {accountUpdateError && (
+              <div className="p-3 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-300 rounded-xl border border-rose-200 dark:border-rose-800 text-xs flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 text-rose-600" />
+                <span>{accountUpdateError}</span>
+              </div>
+            )}
+
+            {accountUpdateSuccess && (
+              <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 rounded-xl border border-emerald-200 dark:border-emerald-800 text-xs flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+                <span>{accountUpdateSuccess}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleUpdateAccountSubmit} className="space-y-3 text-xs">
+              <div className="space-y-1">
+                <label className="block font-semibold text-slate-700 dark:text-slate-300">
+                  Password Saat Ini <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  type={showAccountPasswords ? 'text' : 'password'}
+                  required
+                  autoComplete="current-password"
+                  disabled={isUpdatingAccount}
+                  value={accountCurrentPassword}
+                  onChange={(e) => setAccountCurrentPassword(e.target.value)}
+                  placeholder="Masukkan password saat ini..."
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none font-mono text-slate-900 dark:text-white"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block font-semibold text-slate-700 dark:text-slate-300">
+                  Username Admin
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={3}
+                  maxLength={50}
+                  disabled={isUpdatingAccount}
+                  value={accountNewUsername}
+                  onChange={(e) => setAccountNewUsername(e.target.value)}
+                  placeholder="Username baru..."
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none font-medium text-slate-900 dark:text-white"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="block font-semibold text-slate-700 dark:text-slate-300">
+                  Password Baru <span className="text-[10px] font-normal text-slate-400">(kosongkan jika tidak ingin ganti)</span>
+                </label>
+                <input
+                  type={showAccountPasswords ? 'text' : 'password'}
+                  minLength={6}
+                  autoComplete="new-password"
+                  disabled={isUpdatingAccount}
+                  value={accountNewPassword}
+                  onChange={(e) => setAccountNewPassword(e.target.value)}
+                  placeholder="Minimal 6 karakter..."
+                  className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none font-mono text-slate-900 dark:text-white"
+                />
+              </div>
+
+              {accountNewPassword && (
+                <div className="space-y-1">
+                  <label className="block font-semibold text-slate-700 dark:text-slate-300">
+                    Konfirmasi Password Baru
+                  </label>
+                  <input
+                    type={showAccountPasswords ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    autoComplete="new-password"
+                    disabled={isUpdatingAccount}
+                    value={accountConfirmNewPassword}
+                    onChange={(e) => setAccountConfirmNewPassword(e.target.value)}
+                    placeholder="Ulangi password baru..."
+                    className="w-full px-3 py-2 bg-slate-50 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 rounded-xl focus:ring-2 focus:ring-indigo-500 focus:outline-none font-mono text-slate-900 dark:text-white"
+                  />
+                </div>
+              )}
+
+              <label className="inline-flex items-center gap-2 pt-0.5 text-[11px] font-medium text-slate-600 dark:text-slate-400 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={showAccountPasswords}
+                  disabled={isUpdatingAccount}
+                  onChange={(e) => setShowAccountPasswords(e.target.checked)}
+                  className={`w-3.5 h-3.5 rounded border-slate-300 dark:border-slate-600 cursor-pointer ${
+                    isMerch ? 'accent-fuchsia-600' : 'accent-indigo-600'
+                  }`}
+                />
+                <span>Tampilkan password</span>
+              </label>
+
+              <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-relaxed pt-1">
+                Lupa password? Anda juga bisa langsung mengganti kolom <code className="font-mono font-semibold">password</code> di tabel{' '}
+                <code className="font-mono font-semibold">AdminUsers</code> pada Server Online Anda.
+              </p>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <button
+                  type="button"
+                  disabled={isUpdatingAccount}
+                  onClick={() => setIsAccountModalOpen(false)}
+                  className="px-3.5 py-2 text-xs font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-xl cursor-pointer"
+                >
+                  Tutup
+                </button>
+                <button
+                  type="submit"
+                  disabled={isUpdatingAccount}
+                  className={`px-4 py-2 text-xs font-extrabold text-white rounded-xl inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 ${
+                    isMerch
+                      ? 'bg-fuchsia-600 hover:bg-fuchsia-700'
+                      : 'bg-indigo-600 hover:bg-indigo-700'
+                  }`}
+                >
+                  {isUpdatingAccount ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Menyimpan...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Save className="w-3.5 h-3.5" />
+                      <span>Simpan Perubahan</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

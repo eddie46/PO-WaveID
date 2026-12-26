@@ -184,9 +184,13 @@ export async function saveAdminConfigCloud(
   const prevLocal = simpleStorage.getAdminConfig(scope);
   const prevImgById = new Map<string, string>();
   const prevChartById = new Map<string, string>();
+  const prevSizePricesById = new Map<string, Record<string, number>>();
   (prevLocal.products || []).forEach((p) => {
     if (p?.id && p.imageUrl) prevImgById.set(p.id, p.imageUrl);
     if (p?.id && p.sizeChartImageUrl) prevChartById.set(p.id, p.sizeChartImageUrl);
+    if (p?.id && p.sizePrices && Object.keys(p.sizePrices).length > 0) {
+      prevSizePricesById.set(p.id, p.sizePrices);
+    }
   });
 
   isSavingByScope[scope] = true;
@@ -253,6 +257,16 @@ export async function saveAdminConfigCloud(
             await saveSettingToSheets(`product_sizechart_${p.id}`, chart, scope);
           } else if (!chart && hadCustomCloudChart) {
             await saveSettingToSheets(`product_sizechart_${p.id}`, '', scope);
+          }
+
+          const hasSizePrices = Boolean(
+            p.sizePrices && typeof p.sizePrices === 'object' && Object.keys(p.sizePrices).length > 0
+          );
+          const hadSizePrices = prevSizePricesById.has(p.id);
+          if (hasSizePrices) {
+            await saveSettingToSheets(`product_sizeprices_${p.id}`, p.sizePrices, scope);
+          } else if (hadSizePrices) {
+            await saveSettingToSheets(`product_sizeprices_${p.id}`, {}, scope);
           }
         }
       }

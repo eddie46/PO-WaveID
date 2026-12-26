@@ -216,4 +216,55 @@ html.dark .btn-gradient:disabled {
   filter: grayscale(1);
 }
 
+/* Verified Admin Login Floating Text & Coffee Steam Animations */
+@keyframes floatCoffeeText {
+  0%, 100% {
+    transform: translateY(0px) rotate(-0.8deg);
+  }
+  50% {
+    transform: translateY(-10px) rotate(0.8deg);
+  }
+}
 
+@keyframes steamRise {
+  0% {
+    transform: translateY(4px) scale(0.85);
+    opacity: 0;
+  }
+  40% {
+    opacity: 0.85;
+  }
+  100% {
+    transform: translateY(-14px) scale(1.15);
+    opacity: 0;
+  }
+}
+
+@keyframes loginProgressFill {
+  0% {
+    width: 0%;
+  }
+  100% {
+    width: 100%;
+  }
+}
+
+.animate-float-coffee {
+  animation: floatCoffeeText 2.2s ease-in-out infinite;
+}
+
+.animate-steam-1 {
+  animation: steamRise 1.6s ease-out infinite;
+}
+
+.animate-steam-2 {
+  animation: steamRise 1.6s ease-out 0.45s infinite;
+}
+
+.animate-steam-3 {
+  animation: steamRise 1.6s ease-out 0.9s infinite;
+}
+
+.animate-login-progress {
+  animation: loginProgressFill 3.5s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}

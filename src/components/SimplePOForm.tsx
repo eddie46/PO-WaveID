@@ -19,13 +19,17 @@ import {
   X,
   Box,
   Maximize2,
-  Ruler
+  Ruler,
+  Search,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import { formatSimpleOrderForWA } from '../utils/waHelper';
 import { checkDuplicateOrder, normalizePhone, normalizeName, normalizeAddress } from '../utils/antiDuplicate';
 import kaosWaveDesignImg from '../../public/assets/aistudio/1797393787163_e28737d1.jpg';
 import kaosSizeChartImg from '../../public/assets/aistudio/UKURAN_KAOS_1ea0a507.jpeg';
 import { ACRYLIC_3D_PREVIEW_URL } from '../services/storage';
+import { getSizePrice, getProductPriceRange, formatProductPriceBadge } from '../utils/productPricing';
 import { SimplePOOrder, SimplePOItem, WAConfig, AdminStoreConfig, ProductSetting, POScope } from '../types/po';
 
 interface SimplePOFormProps {
@@ -60,10 +64,14 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
 
   // Map product ID -> { selected, quantity, activeSize, sizeQuantities }
   const [selections, setSelections] = useState<Record<string, ProductSelectionState>>({});
+  const [productSearch, setProductSearch] = useState('');
+  const [expandedProductIds, setExpandedProductIds] = useState<Record<string, boolean>>({});
 
   // Reset selections whenever switching between PO PCB and PO Merchandise
   useEffect(() => {
     setSelections({});
+    setProductSearch('');
+    setExpandedProductIds({});
     setValidationError(null);
   }, [scope]);
 
@@ -256,13 +264,14 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
         sizes.forEach((sz) => {
           const sq = sel.sizeQuantities?.[sz] || 0;
           if (sq > 0) {
+            const sizeUnitPrice = getSizePrice(prod, sz);
             list.push({
               id: `item-${prod.id}-${sz}`,
               name: `${prod.name} (Ukuran: ${sz})`,
               size: sz,
               quantity: sq,
-              unitPrice: prod.price,
-              subtotal: sq * prod.price,
+              unitPrice: sizeUnitPrice,
+              subtotal: sq * sizeUnitPrice,
               notes: prod.description,
             });
           }
@@ -361,7 +370,7 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
   };
 
   return (
-    <div className="max-w-2xl mx-auto pb-4 px-1 sm:px-0">
+    <div className="max-w-4xl mx-auto pb-4 px-1 sm:px-0">
       {/* Main Order Card */}
       <div
         className={`bg-white dark:bg-slate-800 rounded-2xl border shadow-md overflow-hidden ${
@@ -422,18 +431,82 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
                 <span>{isMerch ? '1. Pilihan Merchandise *' : '1. Pilihan Barang *'}</span>
               </label>
 
-              <span className="text-[10px] sm:text-[11px] text-slate-500 font-medium bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700 self-start xs:self-auto">
-                Katalog {isMerch ? 'Merchandise' : 'Produk'} ({adminConfig.products.filter((p) => p.isActive && p.stock > 0).length} Tersedia)
-              </span>
+              <div className="flex items-center gap-1.5 flex-wrap self-start xs:self-auto">
+                <span className="text-[10px] sm:text-[11px] text-slate-500 font-medium bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded border border-slate-200 dark:border-slate-700">
+                  Katalog ({adminConfig.products.filter((p) => p.isActive && p.stock > 0).length} Tersedia)
+                </span>
+                {adminConfig.products.length >= 3 && (() => {
+                  const allOpen = adminConfig.products.every((p, i) =>
+                    p.id in expandedProductIds ? expandedProductIds[p.id] : i < 2
+                  );
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next: Record<string, boolean> = {};
+                        adminConfig.products.forEach((p) => {
+                          next[p.id] = !allOpen;
+                        });
+                        setExpandedProductIds(next);
+                      }}
+                      className="text-[10px] font-semibold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/60 px-2 py-0.5 rounded border border-indigo-200 dark:border-indigo-800 inline-flex items-center gap-1 cursor-pointer transition-colors"
+                    >
+                      {allOpen ? (
+                        <>
+                          <ChevronUp className="w-3 h-3" />
+                          <span>Ringkas</span>
+                        </>
+                      ) : (
+                        <>
+                          <ChevronDown className="w-3 h-3" />
+                          <span>Buka Semua</span>
+                        </>
+                      )}
+                    </button>
+                  );
+                })()}
+              </div>
             </div>
 
-            <div className="space-y-3">
+            {adminConfig.products.length >= 4 && (
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={productSearch}
+                  onChange={(e) => setProductSearch(e.target.value)}
+                  placeholder="Cari produk..."
+                  className="w-full pl-8 pr-8 py-1.5 bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+                {productSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setProductSearch('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
+
+            <div className={`grid grid-cols-1 ${adminConfig.products.length > 1 ? 'md:grid-cols-2' : ''} gap-3 items-stretch`}>
               {adminConfig.products.length === 0 ? (
-                <div className="p-4 text-center text-slate-500 bg-slate-50 dark:bg-slate-900/60 rounded-xl border border-dashed border-slate-300 dark:border-slate-700">
+                <div className="col-span-full p-4 text-center text-slate-500 bg-slate-50 dark:bg-slate-900/60 rounded-xl border border-dashed border-slate-300 dark:border-slate-700">
                   Belum ada produk di katalog. Silakan tambahkan produk baru di Panel Admin.
                 </div>
               ) : (
-                adminConfig.products.map((prod, idx) => {
+                adminConfig.products
+                  .map((prod, idx) => ({ prod, idx }))
+                  .filter(({ prod }) => {
+                    const q = productSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      (prod.name || '').toLowerCase().includes(q) ||
+                      (prod.description || '').toLowerCase().includes(q)
+                    );
+                  })
+                  .map(({ prod, idx }) => {
                   const isAvailable = prod.isActive && prod.stock > 0;
                   const maxQty = isAvailable ? Math.max(1, Math.min(prod.maxPerOrder, prod.stock)) : 0;
                   const sizes = Array.isArray(prod.sizes) ? prod.sizes.filter(Boolean) : [];
@@ -450,11 +523,24 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
                     : undefined;
                   const activeSizeQty = hasSizes && activeSize ? (sel.sizeQuantities?.[activeSize] || 0) : qty;
                   const isSelected = qty > 0;
-                  const price = prod.price;
-                  const subtotal = qty * price;
+                  const priceRange = getProductPriceRange(prod);
+                  const activeSizePrice = getSizePrice(prod, activeSize);
+                  const subtotal = hasSizes
+                    ? sizes.reduce(
+                        (acc, sz) => acc + (sel.sizeQuantities?.[sz] || 0) * getSizePrice(prod, sz),
+                        0
+                      )
+                    : qty * prod.price;
                   const selectedSizeEntries = hasSizes
                     ? sizes.filter((sz) => (sel.sizeQuantities?.[sz] || 0) > 0)
                     : [];
+                  const isCollapsible = adminConfig.products.length >= 3;
+                  const isCardExpanded = !isCollapsible
+                    ? true
+                    : prod.id in expandedProductIds
+                    ? expandedProductIds[prod.id]
+                    : idx < 2;
+                  const previewThumb = getProductPreviewImage(prod);
 
                   const themeColors = [
                     { borderSelected: 'border-indigo-400 dark:border-indigo-500/80', bgSelected: 'bg-indigo-50/70 dark:bg-indigo-950/40', badgeBg: 'bg-indigo-600', subtotalColor: 'text-indigo-700 dark:text-indigo-300' },
@@ -467,7 +553,7 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
                   return (
                     <div
                       key={prod.id}
-                      className={`p-3.5 sm:p-4 rounded-xl border transition-all flex flex-col gap-3 ${
+                      className={`h-full p-3 sm:p-3.5 rounded-xl border transition-all flex flex-col gap-2.5 ${
                         !isAvailable
                           ? 'bg-slate-100/60 dark:bg-slate-900/40 border-slate-200 dark:border-slate-800 opacity-60 cursor-not-allowed'
                           : isSelected
@@ -475,14 +561,30 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
                           : 'bg-slate-50/80 dark:bg-slate-900/80 border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
                       }`}
                     >
-                      <div className="flex items-start gap-3 select-none">
+                      <div
+                        onClick={() => {
+                          if (!isCollapsible) return;
+                          setExpandedProductIds((prev) => ({
+                            ...prev,
+                            [prod.id]: !isCardExpanded,
+                          }));
+                        }}
+                        className={`flex items-start gap-2.5 select-none ${isCollapsible ? 'cursor-pointer' : ''}`}
+                      >
+                        {isCollapsible && !isCardExpanded && previewThumb && (
+                          <img
+                            src={previewThumb}
+                            alt={prod.name}
+                            className="w-11 h-11 rounded-lg object-cover border border-slate-200 dark:border-slate-700 bg-slate-900 shrink-0"
+                          />
+                        )}
                         <div className="min-w-0 flex-1">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="font-bold text-sm text-slate-900 dark:text-white tracking-wide">
                               {prod.name}
                             </span>
                             <span className={`px-1.5 py-0.5 text-[10px] font-mono font-bold ${theme.badgeBg} text-white rounded-md shadow-2xs whitespace-nowrap`}>
-                              Rp {price.toLocaleString('id-ID')}
+                              {formatProductPriceBadge(prod)}
                             </span>
                             
                             {/* Stok Badge */}
@@ -495,15 +597,43 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
                                 Stok: {prod.stock}
                               </span>
                             )}
+
+                            {!isCardExpanded && isSelected && (
+                              <span className="px-1.5 py-0.5 text-[9px] font-mono font-bold bg-emerald-600 text-white rounded whitespace-nowrap">
+                                {qty}× • Rp {subtotal.toLocaleString('id-ID')}
+                              </span>
+                            )}
                           </div>
                           {prod.description && (
-                            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-tight line-clamp-2">
+                            <p className={`text-[11px] text-slate-500 dark:text-slate-400 mt-1 leading-tight ${isCardExpanded ? 'line-clamp-2' : 'line-clamp-1'}`}>
                               {prod.description}
                             </p>
                           )}
                         </div>
+                        {isCollapsible && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setExpandedProductIds((prev) => ({
+                                ...prev,
+                                [prod.id]: !isCardExpanded,
+                              }));
+                            }}
+                            className="px-2 py-1 rounded-lg text-[10px] font-bold text-slate-600 dark:text-slate-300 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                          >
+                            <span>{isCardExpanded ? 'Tutup' : isSelected ? 'Ubah' : 'Pilih'}</span>
+                            {isCardExpanded ? (
+                              <ChevronUp className="w-3 h-3" />
+                            ) : (
+                              <ChevronDown className="w-3 h-3" />
+                            )}
+                          </button>
+                        )}
                       </div>
 
+                      {isCardExpanded && (
+                      <>
                       {/* Preview Gambar Desain Produk (klik untuk perbesar) */}
                       {(() => {
                         const previewImg = getProductPreviewImage(prod);
@@ -515,17 +645,17 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
                               e.stopPropagation();
                               setPreviewModalProduct({ name: prod.name, imageUrl: previewImg });
                             }}
-                            className="relative w-full rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-[#111318] group cursor-pointer focus:outline-none focus:ring-2 focus:ring-fuchsia-500"
+                            className="relative w-full h-44 sm:h-48 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-[#111318] flex items-center justify-center group cursor-pointer focus:outline-none focus:ring-2 focus:ring-fuchsia-500 shrink-0"
                             title="Klik untuk memperbesar gambar desain"
                           >
                             <img
                               src={previewImg}
                               alt={`Desain ${prod.name}`}
-                              className="w-full max-h-72 sm:max-h-80 object-contain mx-auto transition-transform duration-300 group-hover:scale-[1.02]"
+                              className="w-full h-full object-contain transition-transform duration-300 group-hover:scale-[1.03]"
                             />
-                            <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900/80 text-white text-[10px] font-bold backdrop-blur-xs border border-white/15 shadow-sm">
+                            <span className="absolute bottom-2 right-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-900/80 text-white text-[10px] font-bold backdrop-blur-xs border border-white/15 shadow-sm">
                               <ZoomIn className="w-3 h-3 text-fuchsia-400" />
-                              <span>Lihat Desain Penuh</span>
+                              <span>Perbesar</span>
                             </span>
                           </button>
                         );
@@ -537,15 +667,15 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
                         if (!preview3d) return null;
                         const embedSrc = `${preview3d}${preview3d.includes('?') ? '&' : '?'}embed=1`;
                         return (
-                          <div className="relative w-full rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-[#0f172a]">
-                            <div className="absolute top-2 left-2 z-10 pointer-events-none inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-900/85 text-sky-300 text-[10px] font-bold backdrop-blur-xs border border-sky-500/30 shadow-sm">
+                          <div className="relative w-full h-44 sm:h-48 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-700 bg-[#0f172a] shrink-0">
+                            <div className="absolute top-2 left-2 z-10 pointer-events-none inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-900/85 text-sky-300 text-[10px] font-bold backdrop-blur-xs border border-sky-500/30 shadow-sm">
                               <Box className="w-3 h-3 text-sky-400" />
-                              <span>Preview 3D Interaktif • Putar 360°</span>
+                              <span>Preview 3D • 360°</span>
                             </div>
                             <iframe
                               src={embedSrc}
                               title={`Preview 3D ${prod.name}`}
-                              className="w-full h-64 sm:h-72 border-0 block"
+                              className="w-full h-full border-0 block"
                               loading="lazy"
                             />
                             <button
@@ -554,11 +684,11 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
                                 e.stopPropagation();
                                 setPreview3DModalProduct({ name: prod.name, url: preview3d });
                               }}
-                              className="absolute bottom-2 right-2 z-10 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-extrabold shadow-md border border-sky-400/40 cursor-pointer transition-colors"
+                              className="absolute bottom-2 right-2 z-10 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[10px] font-bold shadow-md border border-sky-400/40 cursor-pointer transition-colors"
                               title="Buka Preview 3D Penuh dengan kontrol bongkar rangka & warna"
                             >
                               <Maximize2 className="w-3 h-3" />
-                              <span>Buka 3D Penuh &amp; Kontrol</span>
+                              <span>3D Penuh</span>
                             </button>
                           </div>
                         );
@@ -599,10 +729,11 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
                                 </span>
                               )}
                             </div>
-                          <div className="flex flex-wrap items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5 max-h-32 overflow-y-auto pr-0.5">
                             {sizes.map((sz) => {
                               const szQty = sel.sizeQuantities?.[sz] || 0;
                               const isCurrent = activeSize === sz;
+                              const szPrice = getSizePrice(prod, sz);
                               return (
                                 <button
                                   key={sz}
@@ -612,7 +743,7 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
                                     e.stopPropagation();
                                     handleSelectSize(prod, sz);
                                   }}
-                                  className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-bold transition-all cursor-pointer border inline-flex items-center gap-1 disabled:cursor-not-allowed ${
+                                  className={`max-w-full px-2 py-1 rounded-lg text-[10px] font-mono font-bold transition-all cursor-pointer border inline-flex flex-col items-center justify-center text-center leading-tight disabled:cursor-not-allowed ${
                                     isCurrent
                                       ? 'bg-fuchsia-600 text-white border-fuchsia-600 shadow-xs ring-2 ring-fuchsia-400/40'
                                       : szQty > 0
@@ -620,10 +751,17 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
                                       : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:border-fuchsia-400'
                                   }`}
                                 >
-                                  <span>{sz}</span>
-                                  {szQty > 0 && (
-                                    <span className={`text-[9px] px-1 rounded ${isCurrent ? 'bg-white/20 text-white' : 'bg-fuchsia-600 text-white'}`}>
-                                      ×{szQty}
+                                  <span className="inline-flex items-center justify-center gap-1 flex-wrap break-words max-w-full">
+                                    <span className="break-words">{sz}</span>
+                                    {szQty > 0 && (
+                                      <span className={`text-[9px] px-1 rounded shrink-0 ${isCurrent ? 'bg-white/20 text-white' : 'bg-fuchsia-600 text-white'}`}>
+                                        ×{szQty}
+                                      </span>
+                                    )}
+                                  </span>
+                                  {priceRange.hasVariantPrices && (
+                                    <span className={`text-[9px] font-normal mt-0.5 whitespace-nowrap ${isCurrent ? 'text-fuchsia-100' : 'text-slate-500 dark:text-slate-400'}`}>
+                                      Rp {szPrice.toLocaleString('id-ID')}
                                     </span>
                                   )}
                                 </button>
@@ -635,12 +773,24 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
                       })()}
 
                       {/* Stepper Jumlah & Subtotal */}
-                      <div className="flex items-center justify-between gap-3 pt-2.5 border-t border-slate-200/60 dark:border-slate-700/80">
-                        <div className="flex items-center gap-2">
-                          <span className="text-slate-500 dark:text-slate-400 font-semibold text-[11px]">
-                            {hasSizes && activeSize ? `Jumlah (${activeSize}):` : 'Jumlah:'}
+                      <div className="mt-auto flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-200/60 dark:border-slate-700/80">
+                        <div className="flex items-center gap-2 flex-wrap min-w-0">
+                          <span className="text-slate-500 dark:text-slate-400 font-semibold text-[11px] break-words">
+                            {hasSizes && activeSize ? (
+                              <>
+                                Jumlah ({activeSize})
+                                {priceRange.hasVariantPrices && (
+                                  <span className="ml-1 font-mono text-[10px] text-fuchsia-600 dark:text-fuchsia-400 whitespace-nowrap">
+                                    @ Rp {activeSizePrice.toLocaleString('id-ID')}
+                                  </span>
+                                )}
+                                :
+                              </>
+                            ) : (
+                              'Jumlah:'
+                            )}
                           </span>
-                          <div className="flex items-center bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg overflow-hidden shadow-2xs">
+                          <div className="flex items-center bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg overflow-hidden shadow-2xs shrink-0">
                             <button
                               type="button"
                               disabled={!isAvailable || activeSizeQty <= 0}
@@ -671,13 +821,15 @@ export const SimplePOForm: React.FC<SimplePOFormProps> = ({
                           </div>
                         </div>
 
-                        <div className="text-right">
+                        <div className="text-right shrink-0 ml-auto">
                           <span className="text-[9px] text-slate-400 dark:text-slate-500 uppercase block leading-none mb-0.5">Subtotal</span>
                           <span className={`font-mono font-bold text-xs ${qty > 0 ? theme.subtotalColor : 'text-slate-400 dark:text-slate-500'}`}>
                             Rp {subtotal.toLocaleString('id-ID')}
                           </span>
                         </div>
                       </div>
+                      </>
+                      )}
                     </div>
                   );
                 })

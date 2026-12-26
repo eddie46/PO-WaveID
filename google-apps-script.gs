@@ -37,7 +37,7 @@ function ensureScopeSheets(ss, cfg) {
   // 1. Tabel Pengaturan Harga, Stok, Varian Ukuran & Gambar Produk Katalog
   if (!ss.getSheetByName(cfg.products)) {
     const s = ss.insertSheet(cfg.products);
-    s.appendRow(['id', 'name', 'price', 'stock', 'maxPerOrder', 'isActive', 'description', 'sizes_json', 'image_url']);
+    s.appendRow(['id', 'name', 'price', 'stock', 'maxPerOrder', 'isActive', 'description', 'sizes_json', 'image_url', 'size_prices_json']);
     s.setFrozenRows(1);
   }
 
@@ -68,10 +68,198 @@ function ensureScopeSheets(ss, cfg) {
   }
 }
 
+const ADMIN_USERS_SHEET = 'AdminUsers';
+const DEFAULT_ADMIN_WELCOME_MSG = 'Ngopi sek Lek Gen gak MUMET';
+
+function ensureAdminUsersSheet(ss) {
+  let s = ss.getSheetByName(ADMIN_USERS_SHEET);
+  if (!s) {
+    s = ss.insertSheet(ADMIN_USERS_SHEET);
+    s.appendRow(['scope', 'username', 'password', 'updated_at', 'welcome_message']);
+    s.setFrozenRows(1);
+  } else {
+    const col5Header = String(s.getRange(1, 5).getValue() || '').trim();
+    if (!col5Header) {
+      s.getRange(1, 5).setValue('welcome_message');
+      const lastRow = s.getLastRow();
+      for (let r = 2; r <= lastRow; r++) {
+        const sc = String(s.getRange(r, 1).getValue() || '').trim().toLowerCase();
+        const existingMsg = String(s.getRange(r, 5).getValue() || '').trim();
+        if ((sc === 'pcb' || sc === 'merch') && !existingMsg) {
+          s.getRange(r, 5).setValue(DEFAULT_ADMIN_WELCOME_MSG);
+        }
+      }
+    }
+  }
+  if (s.getLastRow() <= 1) {
+    s.appendRow(['pcb', '', '', '', DEFAULT_ADMIN_WELCOME_MSG]);
+    s.appendRow(['merch', '', '', '', DEFAULT_ADMIN_WELCOME_MSG]);
+  }
+}
+
+function bytesToHex(bytes) {
+  return bytes.map(function (b) {
+    const v = b < 0 ? b + 256 : b;
+    return (v < 16 ? '0' : '') + v.toString(16);
+  }).join('');
+}
+
+function constantTimeEquals(a, b) {
+  const strA = String(a || '');
+  const strB = String(b || '');
+  const maxLen = Math.max(strA.length, strB.length);
+  let diff = strA.length ^ strB.length;
+  for (let i = 0; i < maxLen; i++) {
+    const codeA = i < strA.length ? strA.charCodeAt(i) : 0;
+    const codeB = i < strB.length ? strB.charCodeAt(i) : 0;
+    diff |= (codeA ^ codeB);
+  }
+  return diff === 0;
+}
+
+function hashAdminPassword(password, salt) {
+  const useSalt = salt || Utilities.getUuid().replace(/-/g, '');
+  let digest = Utilities.computeDigest(
+    Utilities.DigestAlgorithm.SHA_256,
+    useSalt + ':' + String(password || ''),
+    Utilities.Charset.UTF_8
+  );
+  // Iterated key stretching (1000 rounds of SHA-256)
+  for (let i = 0; i < 1000; i++) {
+    digest = Utilities.computeDigest(
+      Utilities.DigestAlgorithm.SHA_256,
+      bytesToHex(digest) + ':' + useSalt,
+      Utilities.Charset.UTF_8
+    );
+  }
+  return 'sha256$' + useSalt + '$' + bytesToHex(digest);
+}
+
+function verifyStoredPassword(inputPassword, storedVal) {
+  const stored = String(storedVal || '');
+  if (!stored) return { valid: false, needsUpgrade: false };
+  if (stored.indexOf('sha256$') === 0) {
+    const parts = stored.split('$');
+    if (parts.length !== 3) return { valid: false, needsUpgrade: false };
+    const computed = hashAdminPassword(inputPassword, parts[1]);
+    return { valid: constantTimeEquals(computed, stored), needsUpgrade: false };
+  }
+  // Allows owner to reset password directly in the AdminUsers sheet cell;
+  // automatically upgraded to salted SHA-256 hash on first verified login.
+  const isMatch = constantTimeEquals(String(inputPassword || ''), stored);
+  return { valid: isMatch, needsUpgrade: isMatch };
+}
+
+function getAdminUsersMap(ss) {
+  ensureAdminUsersSheet(ss);
+  const sheet = ss.getSheetByName(ADMIN_USERS_SHEET);
+  const rows = sheet.getDataRange().getValues();
+  const map = {};
+  for (let i = 1; i < rows.length; i++) {
+    const sc = rows[i][0] === null || rows[i][0] === undefined ? '' : String(rows[i][0]).trim().toLowerCase();
+    const usr = rows[i][1] === null || rows[i][1] === undefined ? '' : String(rows[i][1]).trim();
+    const pwd = rows[i][2] === null || rows[i][2] === undefined ? '' : String(rows[i][2]).trim();
+    const welcomeMsg = rows[i][4] === null || rows[i][4] === undefined ? '' : String(rows[i][4]).trim();
+    if ((sc === 'pcb' || sc === 'merch') && usr && pwd) {
+      map[sc] = {
+        rowIndex: i + 1,
+        scope: sc,
+        username: usr,
+        password: pwd,
+        welcomeMessage: welcomeMsg || DEFAULT_ADMIN_WELCOME_MSG
+      };
+    }
+  }
+  return map;
+}
+
+function saveAdminUserRow(ss, scope, username, hashedPassword) {
+  ensureAdminUsersSheet(ss);
+  const sheet = ss.getSheetByName(ADMIN_USERS_SHEET);
+  const rows = sheet.getDataRange().getValues();
+  let rowIndex = -1;
+  for (let i = 1; i < rows.length; i++) {
+    if (String(rows[i][0] || '').trim().toLowerCase() === scope) {
+      rowIndex = i + 1;
+      break;
+    }
+  }
+  const nowIso = new Date().toISOString();
+  const rowData = [scope, String(username || '').trim(), hashedPassword, nowIso];
+  if (rowIndex > 0) {
+    // Only update columns 1-4 so column 5 (welcome_message) edited in Google Sheet is preserved
+    sheet.getRange(rowIndex, 1, 1, rowData.length).setValues([rowData]);
+  } else {
+    sheet.appendRow([scope, String(username || '').trim(), hashedPassword, nowIso, DEFAULT_ADMIN_WELCOME_MSG]);
+  }
+}
+
+function createAdminSessionToken(scope, username) {
+  const token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
+  const cache = CacheService.getScriptCache();
+  cache.put('admin_sess_' + token, JSON.stringify({ scope: scope, username: username }), 21600); // 6 hours
+  return token;
+}
+
+function verifyAdminSessionToken(token, expectedScope) {
+  if (!token || typeof token !== 'string') return null;
+  const cache = CacheService.getScriptCache();
+  const raw = cache.get('admin_sess_' + token);
+  if (!raw) return null;
+  const parsed = safeParseJson(raw, null);
+  if (!parsed || (expectedScope && parsed.scope !== expectedScope)) return null;
+  return parsed;
+}
+
+function getLoginFailCount(scope) {
+  const cache = CacheService.getScriptCache();
+  return Number(cache.get('admin_fail_' + scope) || '0');
+}
+
+function recordLoginFailure(scope) {
+  const cache = CacheService.getScriptCache();
+  const next = getLoginFailCount(scope) + 1;
+  cache.put('admin_fail_' + scope, String(next), 300); // 5 min window
+  return next;
+}
+
+function clearLoginFailures(scope) {
+  const cache = CacheService.getScriptCache();
+  cache.remove('admin_fail_' + scope);
+}
+
 function setup() {
   const ss = SpreadsheetApp.getActiveSpreadsheet();
   ensureScopeSheets(ss, SHEETS_BY_SCOPE.pcb);
   ensureScopeSheets(ss, SHEETS_BY_SCOPE.merch);
+  ensureAdminUsersSheet(ss);
+}
+
+function getOrIncrementWebVisitorCount(ss, shouldIncrement) {
+  const sheet = ss.getSheetByName(SHEETS_BY_SCOPE.pcb.settings);
+  if (!sheet) return shouldIncrement ? 1 : 0;
+  const rows = sheet.getDataRange().getValues();
+  let rowIndex = -1;
+  let current = 0;
+  for (let i = 1; i < rows.length; i++) {
+    if (String(rows[i][0] || '').trim() === 'web_visitor_count') {
+      rowIndex = i + 1;
+      const parsed = Number(rows[i][1]);
+      current = isNaN(parsed) ? 0 : Math.max(0, Math.floor(parsed));
+      break;
+    }
+  }
+  if (!shouldIncrement) {
+    return current;
+  }
+  const next = current + 1;
+  const nowIso = new Date().toISOString();
+  if (rowIndex > 0) {
+    sheet.getRange(rowIndex, 2, 1, 2).setValues([[String(next), nowIso]]);
+  } else {
+    sheet.appendRow(['web_visitor_count', String(next), nowIso]);
+  }
+  return next;
 }
 
 function saveDanaSheet(ss, sheetName, cfg) {
@@ -117,12 +305,15 @@ function saveProductsSheet(ss, sheetName, products) {
   const sheet = ss.getSheetByName(sheetName);
   if (!sheet) return;
   sheet.clearContents();
-  const rows = [['id', 'name', 'price', 'stock', 'maxPerOrder', 'isActive', 'description', 'sizes_json', 'image_url']];
+  const rows = [['id', 'name', 'price', 'stock', 'maxPerOrder', 'isActive', 'description', 'sizes_json', 'image_url', 'size_prices_json']];
   (products || []).forEach(p => {
     const sizesStr = Array.isArray(p.sizes) && p.sizes.length > 0 ? JSON.stringify(p.sizes) : '';
     const rawImg = p.imageUrl ? String(p.imageUrl) : '';
     const safeImg = rawImg.length <= 45000 ? rawImg : '';
-    rows.push([p.id, p.name, p.price, p.stock, p.maxPerOrder, p.isActive, p.description || '', sizesStr, safeImg]);
+    const sizePricesStr = (p.sizePrices && typeof p.sizePrices === 'object' && Object.keys(p.sizePrices).length > 0)
+      ? JSON.stringify(p.sizePrices)
+      : '';
+    rows.push([p.id, p.name, p.price, p.stock, p.maxPerOrder, p.isActive, p.description || '', sizesStr, safeImg, sizePricesStr]);
   });
   sheet.getRange(1, 1, rows.length, rows[0].length).setValues(rows);
 }
@@ -306,6 +497,107 @@ function doPost(e) {
       result.success = true;
     }
 
+    if (action === 'verifyAdminLogin') {
+      const req = payload.data || payload;
+      const inputUser = String(req.username || '').trim();
+      const inputPass = String(req.password || '');
+
+      if (getLoginFailCount(scope) >= 10) {
+        result.success = false;
+        result.rateLimited = true;
+        result.message = 'Terlalu banyak percobaan login gagal. Silakan tunggu 5 menit lalu coba lagi.';
+      } else {
+        const usersMap = getAdminUsersMap(ss);
+        const stored = usersMap[scope];
+        if (!stored) {
+          result.success = false;
+          result.needsSetup = true;
+          result.message =
+            'Username & password untuk "' +
+            scope +
+            '" belum diisi di Google Sheet. Silakan buka tab AdminUsers lalu isi kolom username dan password pada baris "' +
+            scope +
+            '".';
+        } else {
+          const userOk = constantTimeEquals(inputUser.toLowerCase(), stored.username.toLowerCase());
+          const pwdCheck = verifyStoredPassword(inputPass, stored.password);
+          if (userOk && pwdCheck.valid) {
+            if (pwdCheck.needsUpgrade) {
+              saveAdminUserRow(ss, scope, stored.username, hashAdminPassword(inputPass));
+            }
+            clearLoginFailures(scope);
+            const token = createAdminSessionToken(scope, stored.username);
+            result.success = true;
+            result.authenticated = true;
+            result.scope = scope;
+            result.username = stored.username;
+            result.token = token;
+            result.welcomeMessage = stored.welcomeMessage || DEFAULT_ADMIN_WELCOME_MSG;
+          } else {
+            recordLoginFailure(scope);
+            result.success = false;
+            result.authenticated = false;
+            result.message = 'Username atau password salah.';
+          }
+        }
+      }
+    }
+
+    if (action === 'updateAdminCredentials') {
+      const req = payload.data || payload;
+      const token = String(req.token || '');
+      const currentPassword = String(req.currentPassword || '');
+      const newUsernameRaw = String(req.newUsername || '').trim();
+      const newPassword = String(req.newPassword || '');
+
+      const session = verifyAdminSessionToken(token, scope);
+      if (!session) {
+        result.success = false;
+        result.message = 'Sesi admin telah berakhir. Silakan logout dan login kembali.';
+      } else {
+        const usersMap = getAdminUsersMap(ss);
+        const stored = usersMap[scope];
+        if (!stored) {
+          result.success = false;
+          result.message = 'Akun admin tidak ditemukan di Google Sheet.';
+        } else {
+          const pwdCheck = verifyStoredPassword(currentPassword, stored.password);
+          if (!pwdCheck.valid) {
+            result.success = false;
+            result.message = 'Password saat ini salah.';
+          } else {
+            const finalUsername = newUsernameRaw || stored.username;
+            if (finalUsername.length < 3 || finalUsername.length > 50) {
+              result.success = false;
+              result.message = 'Username minimal 3 karakter dan maksimal 50 karakter.';
+            } else if (newPassword && (newPassword.length < 6 || newPassword.length > 128)) {
+              result.success = false;
+              result.message = 'Password baru minimal 6 karakter.';
+            } else {
+              const nextHash = newPassword
+                ? hashAdminPassword(newPassword)
+                : pwdCheck.needsUpgrade
+                  ? hashAdminPassword(currentPassword)
+                  : stored.password;
+              saveAdminUserRow(ss, scope, finalUsername, nextHash);
+              const nextToken = createAdminSessionToken(scope, finalUsername);
+              result.success = true;
+              result.scope = scope;
+              result.username = finalUsername;
+              result.token = nextToken;
+              result.message = 'Akun admin berhasil diperbarui di Google Sheet.';
+            }
+          }
+        }
+      }
+    }
+
+    if (action === 'recordWebVisit') {
+      const nextCount = getOrIncrementWebVisitorCount(ss, true);
+      result.success = true;
+      result.count = nextCount;
+    }
+
     return ContentService.createTextOutput(JSON.stringify(result)).setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
     result.message = err.toString();
@@ -334,6 +626,24 @@ function doGet(e) {
     const scope = e && e.parameter && e.parameter.scope === 'merch' ? 'merch' : 'pcb';
     const S = getScopeSheets(scope);
 
+    if (action === 'checkAdminAuth') {
+      const usersMap = getAdminUsersMap(ss);
+      return ContentService.createTextOutput(JSON.stringify({
+        success: true,
+        authSupported: true,
+        scope: scope,
+        configured: Boolean(usersMap[scope])
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
+    if (action === 'getVisitorCount') {
+      const currentCount = getOrIncrementWebVisitorCount(ss, false);
+      return ContentService.createTextOutput(JSON.stringify({
+        success: true,
+        count: currentCount
+      })).setMimeType(ContentService.MimeType.JSON);
+    }
+
     if (action === 'getData' || !action) {
       const data = {
         scope: scope,
@@ -342,7 +652,8 @@ function doGet(e) {
         danaConfig: null,
         waConfig: null,
         expenses: [],
-        settings: {}
+        settings: {},
+        visitorCount: getOrIncrementWebVisitorCount(ss, false)
       };
 
       // Get Orders
@@ -412,6 +723,14 @@ function doGet(e) {
             }
           }
           const rawImageUrl = rows[i].length > 8 ? String(rows[i][8] || '') : '';
+          const rawSizePrices = rows[i].length > 9 ? rows[i][9] : '';
+          let parsedSizePrices = undefined;
+          if (rawSizePrices) {
+            const spJson = safeParseJson(String(rawSizePrices), null);
+            if (spJson && typeof spJson === 'object' && !Array.isArray(spJson) && Object.keys(spJson).length > 0) {
+              parsedSizePrices = spJson;
+            }
+          }
           data.products.push({
             id: String(rows[i][0]),
             name: String(rows[i][1] || ''),
@@ -421,6 +740,7 @@ function doGet(e) {
             isActive: rows[i][5] === true || String(rows[i][5]).toUpperCase() === 'TRUE',
             description: String(rows[i][6] || ''),
             sizes: parsedSizes,
+            sizePrices: parsedSizePrices,
             imageUrl: rawImageUrl || undefined
           });
         }

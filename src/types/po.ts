@@ -161,6 +161,7 @@ export interface ProductSetting {
   isActive: boolean;
   description: string;
   sizes?: string[];
+  sizePrices?: Record<string, number>;
   imageUrl?: string;
   sizeChartImageUrl?: string;
   preview3dUrl?: string;

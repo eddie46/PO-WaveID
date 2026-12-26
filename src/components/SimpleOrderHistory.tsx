@@ -59,6 +59,7 @@ export const SimpleOrderHistory: React.FC<SimpleOrderHistoryProps> = ({
 }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [copiedPOId, setCopiedPOId] = useState<string | null>(null);
+  const [copiedTrackingId, setCopiedTrackingId] = useState<string | null>(null);
   const [detailOrder, setDetailOrder] = useState<SimplePOOrder | null>(null);
   const [copiedDetailField, setCopiedDetailField] = useState<string | null>(null);
 
@@ -162,118 +163,34 @@ export const SimpleOrderHistory: React.FC<SimpleOrderHistoryProps> = ({
     return matchPO && matchPhone && matchName;
   });
 
+  const isMerch = scope === 'merch';
+
   return (
-    <div className="max-w-2xl mx-auto py-4 space-y-4">
-      {/* Header Banner */}
-      <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700/80 p-5 shadow-xs space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-700 gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl bg-indigo-100 dark:bg-indigo-950/80 text-indigo-600 dark:text-indigo-400 flex items-center justify-center font-bold shrink-0">
+    <div className="max-w-4xl mx-auto py-1 sm:py-2 space-y-4">
+      {/* Header & Search Card (Proportional full width matching Form PO) */}
+      <div className="bg-white dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700/80 p-4 sm:p-5 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-700/80 gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center font-bold shrink-0 ${
+                isMerch
+                  ? 'bg-fuchsia-100 dark:bg-fuchsia-950/80 text-fuchsia-600 dark:text-fuchsia-400'
+                  : 'bg-indigo-100 dark:bg-indigo-950/80 text-indigo-600 dark:text-indigo-400'
+              }`}
+            >
               <SearchCheck className="w-5 h-5" />
             </div>
-            <div>
-              <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                {scope === 'merch'
-                  ? `Cek Status Pemesanan PO Merchandise (${orders.length})`
-                  : `Cek Status Pemesanan PO (${orders.length})`}
+            <div className="min-w-0">
+              <h2 className="text-base sm:text-lg font-extrabold text-slate-900 dark:text-white tracking-tight">
+                {isMerch ? 'Cek Status Pemesanan PO Merchandise' : 'Cek Status Pemesanan PO PCB'}
               </h2>
-              <p className="text-xs text-slate-500">
-                Masukkan No PO, Nama, atau Nomor HP Anda untuk memeriksa status pembayaran, resi pengiriman &amp; konfirmasi penerimaan barang.
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Masukkan minimal 2 data Anda di bawah untuk melihat status pembayaran, resi pengiriman, dan konfirmasi penerimaan barang.
               </p>
             </div>
           </div>
-        </div>
 
-        {/* Privacy Protection Notice */}
-        <div className="p-2.5 bg-blue-50/70 dark:bg-blue-950/40 rounded-xl border border-blue-200 dark:border-blue-900 text-[11px] text-blue-800 dark:text-blue-300 flex items-center gap-2 font-medium">
-          <span className="text-sm">🔒</span>
-          <span><strong>Mode Verifikasi 2 Kolom:</strong> Masukkan minimal <strong>2 Kolom Input</strong> (misal: <strong>No. PO + No. HP Pemesan</strong>) untuk membuka status pesanan Anda secara aman.</span>
-        </div>
-
-        {/* 3 Search Input Fields: No PO, Nama Pemesan, Nomor HP */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              🔍 Cek No. PO
-            </label>
-            <div className="relative">
-              <input
-                type="text"
-                value={searchPO}
-                onChange={(e) => setSearchPO(e.target.value)}
-                placeholder={scope === 'merch' ? 'Contoh: POM-202612-001 atau 001' : 'Contoh: PO-202611-001 atau 001'}
-                className="w-full pl-8 pr-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none font-mono text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500"
-              />
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
-              {searchPO && (
-                <button
-                  type="button"
-                  onClick={() => setSearchPO('')}
-                  className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              👤 Cek Nama Pemesan
-            </label>
-            <div className="relative">
-              <input
-                type="text"
-                value={searchName}
-                onChange={(e) => setSearchName(e.target.value)}
-                placeholder="Contoh: Edi Purnomo"
-                className="w-full pl-8 pr-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500"
-              />
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
-              {searchName && (
-                <button
-                  type="button"
-                  onClick={() => setSearchName('')}
-                  className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              📱 Cek Nomor HP
-            </label>
-            <div className="relative">
-              <input
-                type="text"
-                value={searchPhone}
-                onChange={(e) => setSearchPhone(e.target.value)}
-                placeholder="Masukkan No HP Lengkap"
-                className="w-full pl-8 pr-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none font-mono text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500"
-              />
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2.5" />
-              {searchPhone && (
-                <button
-                  type="button"
-                  onClick={() => setSearchPhone('')}
-                  className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-          </div>
-        </div>
-
-        {/* Search Results Summary & Reset */}
-        {searchFilterActive && (
-          <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-700 text-xs text-slate-500 dark:text-slate-400">
-            <span>
-              Hasil pencarian: <strong className="text-indigo-600 dark:text-indigo-400 font-mono font-bold">{filteredOrders.length}</strong> pesanan
-            </span>
+          {hasAnyInput && (
             <button
               type="button"
               onClick={() => {
@@ -281,46 +198,145 @@ export const SimpleOrderHistory: React.FC<SimpleOrderHistoryProps> = ({
                 setSearchName('');
                 setSearchPhone('');
               }}
-              className="font-bold text-rose-600 hover:text-rose-700 dark:text-rose-400 flex items-center gap-1 cursor-pointer underline"
+              className="self-start sm:self-center inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-900/50 border border-rose-200 dark:border-rose-800 transition-colors cursor-pointer shrink-0"
             >
-              Reset Pencarian
+              <X className="w-3.5 h-3.5" />
+              <span>Reset</span>
             </button>
+          )}
+        </div>
+
+        {/* 3 Proportional Search Input Fields: No PO, Nama Pemesan, Nomor HP */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="space-y-1">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+              No. PO
+            </label>
+            <div className="relative">
+              <input
+                type="text"
+                value={searchPO}
+                onChange={(e) => setSearchPO(e.target.value)}
+                placeholder={isMerch ? 'POM-202612-001 atau 001' : 'PO-202611-001 atau 001'}
+                className={`w-full pl-9 pr-8 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs focus:ring-2 focus:outline-none font-mono text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 ${
+                  isMerch ? 'focus:ring-fuchsia-500' : 'focus:ring-indigo-500'
+                }`}
+              />
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              {searchPO && (
+                <button
+                  type="button"
+                  onClick={() => setSearchPO('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
           </div>
-        )}
+
+          <div className="space-y-1">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+              Nama Pemesan
+            </label>
+            <div className="relative">
+              <input
+                type="text"
+                value={searchName}
+                onChange={(e) => setSearchName(e.target.value)}
+                placeholder="Masukkan nama pemesan"
+                className={`w-full pl-9 pr-8 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs focus:ring-2 focus:outline-none text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 ${
+                  isMerch ? 'focus:ring-fuchsia-500' : 'focus:ring-indigo-500'
+                }`}
+              />
+              <User className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              {searchName && (
+                <button
+                  type="button"
+                  onClick={() => setSearchName('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+              Nomor HP / WA
+            </label>
+            <div className="relative">
+              <input
+                type="text"
+                value={searchPhone}
+                onChange={(e) => setSearchPhone(e.target.value)}
+                placeholder="Masukkan No. HP lengkap"
+                className={`w-full pl-9 pr-8 py-2.5 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-xl text-xs focus:ring-2 focus:outline-none font-mono text-slate-900 dark:text-white placeholder:text-slate-400 dark:placeholder:text-slate-500 ${
+                  isMerch ? 'focus:ring-fuchsia-500' : 'focus:ring-indigo-500'
+                }`}
+              />
+              <Phone className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              {searchPhone && (
+                <button
+                  type="button"
+                  onClick={() => setSearchPhone('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Compact Privacy Notice */}
+        <div className="px-3 py-2 bg-slate-50 dark:bg-slate-900/60 rounded-xl border border-slate-200/80 dark:border-slate-700/70 text-[11px] text-slate-600 dark:text-slate-400 flex items-center gap-2">
+          <span className="shrink-0">🔒</span>
+          <span>
+            <strong className="text-slate-800 dark:text-slate-200">Verifikasi 2 Kolom:</strong> Lengkapi minimal 2 kolom di atas (misalnya <strong>No. PO + Nomor HP</strong>) untuk melindungi privasi pesanan Anda.
+          </span>
+        </div>
       </div>
 
       {/* Orders List / Cards */}
       <div className="space-y-3">
         {!searchFilterActive ? (
-          <div className="py-12 text-center text-slate-500 text-xs bg-white dark:bg-slate-800 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-8 shadow-2xs space-y-3">
-            <div className="w-12 h-12 rounded-full bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 flex items-center justify-center mx-auto">
-              <Search className="w-6 h-6" />
+          <div className="py-8 px-6 text-center text-slate-500 text-xs bg-white dark:bg-slate-800 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 shadow-2xs space-y-2.5">
+            <div
+              className={`w-11 h-11 rounded-xl flex items-center justify-center mx-auto ${
+                isMerch
+                  ? 'bg-fuchsia-50 dark:bg-fuchsia-950/60 text-fuchsia-600 dark:text-fuchsia-400'
+                  : 'bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400'
+              }`}
+            >
+              <Search className="w-5 h-5" />
             </div>
             {hasAnyInput ? (
-              <div className="space-y-1.5 max-w-sm mx-auto">
+              <div className="space-y-1 max-w-md mx-auto">
                 <p className="font-bold text-sm text-amber-600 dark:text-amber-400">
-                  🔒 Harap Isi Minimal 2 Kolom Verifikasi
+                  Lengkapi Minimal 2 Kolom Verifikasi
                 </p>
                 <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                  Demi perlindungan privasi data, mohon lengkapi <strong>2 Kolom Input</strong> (misal: isi <code className="bg-slate-100 dark:bg-slate-700 px-1 rounded font-mono text-indigo-600 dark:text-indigo-300">No. PO</code> DAN <code className="bg-slate-100 dark:bg-slate-700 px-1 rounded font-mono text-indigo-600 dark:text-indigo-300">Nomor HP Pemesan</code>) untuk memverifikasi kepemilikan pesanan.
+                  Mohon isi 1 kolom tambahan (misal kombinasi <strong className="text-slate-800 dark:text-slate-200">No. PO</strong> dan <strong className="text-slate-800 dark:text-slate-200">Nomor HP</strong>) untuk menampilkan status pesanan Anda.
                 </p>
               </div>
             ) : (
-              <div className="space-y-1">
+              <div className="space-y-1 max-w-md mx-auto">
                 <p className="font-bold text-sm text-slate-800 dark:text-slate-200">
                   Cek Status Pesanan Anda
                 </p>
-                <p className="text-xs text-slate-500 max-w-sm mx-auto">
-                  Ketikkan kombinasi 2 data Anda (misal: <strong>No. PO</strong> + <strong>Nomor HP Pemesan</strong>) pada kolom di atas untuk menampilkan status pesanan.
+                <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Masukkan kombinasi 2 data pesanan Anda pada kolom di atas untuk melihat status pembayaran dan pengiriman.
                 </p>
               </div>
             )}
           </div>
         ) : filteredOrders.length === 0 ? (
-          <div className="py-10 text-center text-slate-500 text-xs bg-white dark:bg-slate-800 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-6">
-            <Search className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto mb-2" />
-            <p className="font-semibold text-slate-700 dark:text-slate-300">Tidak ada pesanan yang sesuai</p>
-            <p className="text-[11px] text-slate-400 mt-1">Coba periksa kembali No. PO, Nama Pemesan, atau Nomor HP yang Anda masukkan.</p>
+          <div className="py-8 px-6 text-center text-slate-500 text-xs bg-white dark:bg-slate-800 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 space-y-1.5">
+            <Search className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" />
+            <p className="font-bold text-sm text-slate-700 dark:text-slate-300">Pesanan tidak ditemukan</p>
+            <p className="text-xs text-slate-400">Periksa kembali No. PO, Nama Pemesan, atau Nomor HP yang Anda masukkan.</p>
           </div>
         ) : (
           filteredOrders.map((order) => {
@@ -457,90 +473,113 @@ export const SimpleOrderHistory: React.FC<SimpleOrderHistoryProps> = ({
                   </div>
                 </div>
 
-                {/* Shipping & Tracking Status Box */}
-                <div className="p-2.5 bg-blue-50/60 dark:bg-blue-950/30 rounded-lg border border-blue-200/80 dark:border-blue-900/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Truck className="w-4 h-4 text-blue-600 shrink-0" />
-                    <div>
-                      <div className="font-bold text-slate-900 dark:text-white flex items-center gap-2 flex-wrap">
-                        <span>Jasa Kirim: {order.courier || 'J&T Express'}</span>
-                        {isDelivered ? (
-                          <span className="text-[10px] font-extrabold text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-950 px-2 py-0.5 rounded-full">
-                            ✅ Selesai / Terkirim
-                          </span>
-                        ) : isShipped ? (
-                          <span className="text-[10px] font-extrabold text-blue-700 dark:text-blue-300 bg-blue-100 dark:bg-blue-950 px-2 py-0.5 rounded-full">
-                            🚚 Dalam Pengiriman
-                          </span>
-                        ) : (
-                          <span className="text-[10px] font-extrabold text-amber-700 dark:text-amber-300 bg-amber-100 dark:bg-amber-950 px-2 py-0.5 rounded-full">
-                            ⏳ Belum Dikirim
-                          </span>
+                {/* Proportional 2-Column Body: Shipping & Tracking | Items & Total */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {/* Shipping & Tracking Status Box */}
+                  <div className="p-3 bg-blue-50/60 dark:bg-blue-950/30 rounded-xl border border-blue-200/80 dark:border-blue-900/60 flex flex-col justify-between gap-2.5">
+                    <div className="flex items-start gap-2.5">
+                      <Truck className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="font-bold text-slate-900 dark:text-white flex items-center gap-1.5 flex-wrap">
+                          <span>{order.courier || 'J&T Express'}</span>
+                          {isDelivered ? (
+                            <span className="text-[10px] font-extrabold text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-950 px-2 py-0.5 rounded-full">
+                              ✅ Selesai / Terkirim
+                            </span>
+                          ) : isShipped ? (
+                            <span className="text-[10px] font-extrabold text-blue-700 dark:text-blue-300 bg-blue-100 dark:bg-blue-950 px-2 py-0.5 rounded-full">
+                              🚚 Dalam Pengiriman
+                            </span>
+                          ) : (
+                            <span className="text-[10px] font-extrabold text-amber-700 dark:text-amber-300 bg-amber-100 dark:bg-amber-950 px-2 py-0.5 rounded-full">
+                              ⏳ Belum Dikirim
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-600 dark:text-slate-300 font-mono break-all">
+                          Resi:{' '}
+                          <strong className="text-blue-700 dark:text-blue-400 select-all">
+                            {order.trackingNumber || 'Belum di-input admin'}
+                          </strong>
+                        </div>
+                      </div>
+                    </div>
+
+                    {(order.trackingNumber || (!isDelivered && (isShipped || Boolean(order.trackingNumber && order.trackingNumber.trim())) && onUpdateOrderShipping)) && (
+                      <div className="flex items-center gap-2 flex-wrap pt-1 border-t border-blue-200/50 dark:border-blue-900/50">
+                        {order.trackingNumber && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard.writeText(order.trackingNumber || '');
+                              setCopiedTrackingId(order.id);
+                              setTimeout(() => setCopiedTrackingId(null), 2000);
+                            }}
+                            className="px-2.5 py-1 text-[11px] font-bold text-white rounded-lg cursor-pointer btn-gradient inline-flex items-center gap-1"
+                          >
+                            {copiedTrackingId === order.id ? (
+                              <>
+                                <Check className="w-3 h-3" />
+                                <span>Resi Tersalin</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>Salin Resi</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+
+                        {!isDelivered && (isShipped || Boolean(order.trackingNumber && order.trackingNumber.trim())) && onUpdateOrderShipping && (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmOrderComplete(order)}
+                            className="px-3 py-1 text-[11px] font-extrabold text-white rounded-lg transition-all shadow-2xs inline-flex items-center gap-1 cursor-pointer bg-emerald-600 hover:bg-emerald-700"
+                            title="Konfirmasi bahwa barang sudah diterima"
+                          >
+                            <CheckCheck className="w-3.5 h-3.5" />
+                            <span>Selesai (Barang Diterima)</span>
+                          </button>
                         )}
                       </div>
-                      <div className="text-[11px] text-slate-600 dark:text-slate-300 font-mono mt-0.5">
-                        Nomor Resi: <strong className="text-blue-700 dark:text-blue-400 select-all">{order.trackingNumber || 'Belum di-input admin'}</strong>
+                    )}
+                  </div>
+
+                  {/* Items summary & Total */}
+                  <div className="bg-slate-50 dark:bg-slate-900/70 p-3 rounded-xl border border-slate-200/60 dark:border-slate-700/80 flex flex-col justify-between gap-2">
+                    <div className="space-y-1">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                        Rincian Pesanan
+                      </span>
+                      <div className="font-semibold text-slate-900 dark:text-white leading-relaxed">
+                        {(order.items && order.items.length > 0)
+                          ? order.items.map((i) => {
+                              const price = i.unitPrice ?? 100;
+                              const sub = i.subtotal ?? (price * (i.quantity || 1));
+                              return `${i.name || 'Barang'} (${i.quantity || 1}x @ Rp ${price.toLocaleString('id-ID')} = Rp ${sub.toLocaleString('id-ID')})`;
+                            }).join(', ')
+                          : 'Pesanan PO'}
                       </div>
+                      {order.notes && (
+                        <div className="text-[11px] text-slate-500 italic">
+                          Catatan: {order.notes}
+                        </div>
+                      )}
                     </div>
-                  </div>
 
-                  <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
-                    {order.trackingNumber && (
-                      <button
-                        onClick={() => {
-                          navigator.clipboard.writeText(order.trackingNumber || '');
-                          alert(`Nomor resi ${order.trackingNumber} berhasil disalin!`);
-                        }}
-                        className="px-2.5 py-1 text-[11px] font-bold text-white rounded-md cursor-pointer btn-gradient"
-                      >
-                        Salin Resi
-                      </button>
-                    )}
-
-                    {/* Button "Selesai" for customer ONLY if tracking number has been issued by admin or status is SHIPPED */}
-                    {!isDelivered && (isShipped || Boolean(order.trackingNumber && order.trackingNumber.trim())) && onUpdateOrderShipping && (
-                      <button
-                        onClick={() => setConfirmOrderComplete(order)}
-                        className="px-3 py-1.5 text-xs font-extrabold text-white rounded-xl transition-all shadow-2xs inline-flex items-center gap-1 cursor-pointer btn-gradient"
-                        title="Konfirmasi bahwa barang sudah diterima"
-                      >
-                        <CheckCheck className="w-3.5 h-3.5" />
-                        <span>Selesai (Barang Diterima)</span>
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Items summary & Total */}
-                <div className="bg-slate-50 dark:bg-slate-900/70 p-2.5 rounded-lg border border-slate-200/60 dark:border-slate-700/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div>
-                    <div className="font-semibold text-slate-900 dark:text-white">
-                      {(order.items && order.items.length > 0)
-                        ? order.items.map((i) => {
-                            const price = i.unitPrice ?? 100;
-                            const sub = i.subtotal ?? (price * (i.quantity || 1));
-                            return `${i.name || 'Barang'} (${i.quantity || 1}x @ Rp ${price.toLocaleString('id-ID')} = Rp ${sub.toLocaleString('id-ID')})`;
-                          }).join(', ')
-                        : 'Pesanan PO'}
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/80 dark:border-slate-700/80">
+                      <span className="text-[10px] text-slate-400 uppercase font-mono font-bold">Total Transfer</span>
+                      <span className="font-mono font-bold text-xs sm:text-sm text-emerald-600 dark:text-emerald-400">
+                        {(() => {
+                          const items = order.items || [];
+                          const basePrice = order.totalPrice ?? items.reduce((acc, it) => acc + (it.subtotal || (100 * (it.quantity || 1))), 0);
+                          const poDigits = parseInt((order.poNumber || '001').replace(/\D/g, '').slice(-3) || '1', 10);
+                          const finalSum = basePrice + poDigits;
+                          return `Rp ${finalSum.toLocaleString('id-ID')}`;
+                        })()}
+                      </span>
                     </div>
-                    {order.notes && (
-                      <div className="text-[11px] text-slate-500 mt-1 italic">
-                        Catatan: {order.notes}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="shrink-0 text-left sm:text-right pt-1 sm:pt-0 border-t sm:border-t-0 border-slate-200 dark:border-slate-700">
-                    <span className="text-[10px] text-slate-400 uppercase font-mono block">Total</span>
-                    <span className="font-mono font-bold text-xs sm:text-sm text-emerald-600 dark:text-emerald-400">
-                      {(() => {
-                        const items = order.items || [];
-                        const basePrice = order.totalPrice ?? items.reduce((acc, it) => acc + (it.subtotal || (100 * (it.quantity || 1))), 0);
-                        const poDigits = parseInt((order.poNumber || '001').replace(/\D/g, '').slice(-3) || '1', 10);
-                        const finalSum = basePrice + poDigits;
-                        return `${basePrice.toLocaleString('id-ID')} + ${poDigits.toString().padStart(3, '0')} = ${finalSum.toLocaleString('id-ID')}`;
-                      })()}
-                    </span>
                   </div>
                 </div>
 

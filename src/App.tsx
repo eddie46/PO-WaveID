@@ -11,7 +11,7 @@ import { GitHubGuideModal } from './components/GitHubGuideModal';
 import { simpleStorage, INITIAL_SIMPLE_ORDERS } from './services/storage';
 import { openWhatsAppWithOrder, formatSimpleOrderForWA } from './utils/waHelper';
 import { SimplePOOrder, WAConfig, AdminStoreConfig, ShippingStatus, POScope } from './types/po';
-import { Package, CheckCircle2, Sliders, Cloud, SearchCheck, Moon, Sun, FileSpreadsheet, Cpu, ShoppingBag, Sparkles } from 'lucide-react';
+import { Package, CheckCircle2, Sliders, Cloud, SearchCheck, Moon, Sun, FileSpreadsheet, Cpu, ShoppingBag, Sparkles, Users } from 'lucide-react';
 import logoSvg from '../public/assets/aistudio/icon_3eb33ab9.svg';
 import {
   subscribeToOrders,
@@ -25,7 +25,13 @@ import {
   resequenceOrdersCloud,
   deleteAllOrdersCloud,
 } from './services/googleCloudSync';
-import { getGoogleSheetsUrl, saveGoogleSheetsUrl, fetchAllDataFromSheets } from './services/googleSheetsSync';
+import {
+  getGoogleSheetsUrl,
+  saveGoogleSheetsUrl,
+  fetchAllDataFromSheets,
+  getCachedVisitorCount,
+  recordWebVisitInSheets,
+} from './services/googleSheetsSync';
 
 export default function App() {
   const [poScope, setPoScope] = useState<POScope>('pcb');
@@ -36,6 +42,19 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<'form' | 'history' | 'admin'>('form');
   const [isAppLoading, setIsAppLoading] = useState(true);
   const [isDarkMode, setIsDarkMode] = useState(true);
+  const [visitorCount, setVisitorCount] = useState<number>(() => getCachedVisitorCount());
+
+  useEffect(() => {
+    let active = true;
+    recordWebVisitInSheets().then((count) => {
+      if (active && count > 0) {
+        setVisitorCount(count);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (isDarkMode) {
@@ -315,10 +334,6 @@ export default function App() {
   };
 
   const handleOpenAdminTab = () => {
-    const savedRole = sessionStorage.getItem('admin_logged_in_role') as POScope | null;
-    if (savedRole === 'pcb' || savedRole === 'merch') {
-      setPoScope(savedRole);
-    }
     setActiveTab('admin');
   };
 
@@ -426,7 +441,7 @@ export default function App() {
                     : 'text-blue-100 hover:text-white'
                 }`}
               >
-                Status ({orders.length})
+                Status
               </button>
               <button
                 onClick={handleOpenAdminTab}
@@ -447,7 +462,7 @@ export default function App() {
       <main className="flex-1 max-w-4xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6">
         {/* Prominent Brand Hero + 2-Card Category Picker for Buyers (Visible Immediately Above the Fold) */}
         {activeTab !== 'admin' && (
-          <div className="max-w-2xl mx-auto mb-4 sm:mb-5 px-1 sm:px-0 space-y-3 sm:space-y-4">
+          <div className="max-w-4xl mx-auto mb-4 sm:mb-5 px-1 sm:px-0 space-y-3 sm:space-y-4">
             {/* Brand Header: Ukuran penuh seperti semula */}
             <div className="flex flex-col items-center justify-center gap-2 text-center">
               <img
@@ -603,9 +618,19 @@ export default function App() {
       </main>
 
       {/* Footer */}
-      <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 py-5 text-xs text-slate-500">
-        <div className="max-w-4xl mx-auto px-4 sm:px-6 flex items-center justify-center">
-          <span>Created by Delta Center</span>
+      <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 py-4 text-xs text-slate-500 dark:text-slate-400">
+        <div className="max-w-4xl mx-auto px-4 sm:px-6 flex flex-wrap items-center justify-between gap-2">
+          <span className="font-medium">Created by Delta Center</span>
+          <div
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200/80 dark:border-slate-700/80 text-[11px] font-medium text-slate-600 dark:text-slate-300"
+            title="Total pengunjung website"
+          >
+            <Users className="w-3.5 h-3.5 text-indigo-500 dark:text-indigo-400 shrink-0" />
+            <span>Pengunjung:</span>
+            <span className="font-mono font-bold text-slate-900 dark:text-white">
+              {visitorCount.toLocaleString('id-ID')}
+            </span>
+          </div>
         </div>
       </footer>
 
