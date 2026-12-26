@@ -424,9 +424,46 @@ export async function updateAdminCredentialsInSheets(
   }
 }
 
-const STORAGE_KEY_VISITOR_COUNT = 'po_waveid_visitor_count_v1';
-const STORAGE_KEY_LAST_VISIT_TS = 'po_waveid_last_visit_ts_v1';
-const VISIT_COOLDOWN_MS = 30 * 60 * 1000; // 30 minutes per browser visit
+const STORAGE_KEY_VISITOR_COUNT = 'po_waveid_visitor_count_v2';
+const STORAGE_KEY_LAST_VISIT_TS = 'po_waveid_last_visit_ts_v2';
+const VISIT_COOLDOWN_MS = 10 * 60 * 1000; // 10 minutes per browser visit
+
+const visitorCountListeners = new Set<(count: number) => void>();
+
+function extractVisitorCountFromPayload(data: any): number {
+  if (!data || typeof data !== 'object') return 0;
+  if (typeof data.visitorCount === 'number' && data.visitorCount > 0) {
+    return Math.floor(data.visitorCount);
+  }
+  const rawSetting = data.settings?.web_visitor_count;
+  if (typeof rawSetting === 'number' && rawSetting > 0) {
+    return Math.floor(rawSetting);
+  }
+  if (rawSetting && typeof rawSetting === 'object' && typeof rawSetting.count === 'number' && rawSetting.count > 0) {
+    return Math.floor(rawSetting.count);
+  }
+  return 0;
+}
+
+function updateCachedVisitorCount(nextCount: number) {
+  if (!nextCount || nextCount < 1) return;
+  const safe = Math.floor(nextCount);
+  try {
+    localStorage.setItem(STORAGE_KEY_VISITOR_COUNT, String(safe));
+  } catch {}
+  visitorCountListeners.forEach((cb) => {
+    try {
+      cb(safe);
+    } catch {}
+  });
+}
+
+export function subscribeToVisitorCount(listener: (count: number) => void): () => void {
+  visitorCountListeners.add(listener);
+  return () => {
+    visitorCountListeners.delete(listener);
+  };
+}
 
 export function getCachedVisitorCount(): number {
   if (typeof window === 'undefined') return 1;
@@ -454,47 +491,73 @@ export async function recordWebVisitInSheets(): Promise<number> {
 
   if (!url) {
     const nextLocal = shouldIncrement ? cached + 1 : cached;
-    try {
-      localStorage.setItem(STORAGE_KEY_VISITOR_COUNT, String(nextLocal));
-      if (shouldIncrement) localStorage.setItem(STORAGE_KEY_LAST_VISIT_TS, String(now));
-    } catch {}
+    updateCachedVisitorCount(nextLocal);
+    if (shouldIncrement) {
+      try {
+        localStorage.setItem(STORAGE_KEY_LAST_VISIT_TS, String(now));
+      } catch {}
+    }
     return nextLocal;
   }
 
   try {
+    // Path 1: Dedicated atomic recordWebVisit endpoint (latest google-apps-script.gs)
     if (shouldIncrement) {
       const res = await executePost(url, 'recordWebVisit', { ts: now }, 'pcb');
       if (res && res.success && typeof res.count === 'number' && res.count > 0) {
         const serverCount = Math.floor(res.count);
+        updateCachedVisitorCount(serverCount);
         try {
-          localStorage.setItem(STORAGE_KEY_VISITOR_COUNT, String(serverCount));
           localStorage.setItem(STORAGE_KEY_LAST_VISIT_TS, String(now));
         } catch {}
         return serverCount;
       }
+    } else {
+      const getUrl = `${url}${url.includes('?') ? '&' : '?'}action=getVisitorCount&t=${now}`;
+      const res = await fetch(getUrl, { redirect: 'follow' });
+      const text = await res.text();
+      const parsed = JSON.parse(text);
+      if (parsed && parsed.success && typeof parsed.count === 'number' && parsed.count > 0) {
+        const serverCount = Math.floor(parsed.count);
+        updateCachedVisitorCount(serverCount);
+        return serverCount;
+      }
     }
 
-    const getUrl = `${url}${url.includes('?') ? '&' : '?'}action=getVisitorCount&t=${now}`;
-    const res = await fetch(getUrl, { redirect: 'follow' });
-    const text = await res.text();
-    const parsed = JSON.parse(text);
-    if (parsed && parsed.success && typeof parsed.count === 'number' && parsed.count > 0) {
-      const serverCount = Math.floor(parsed.count);
-      try {
-        localStorage.setItem(STORAGE_KEY_VISITOR_COUNT, String(serverCount));
-      } catch {}
-      return serverCount;
+    // Path 2: Compatible fallback using existing Settings sheet (getData + saveSetting)
+    // Works immediately even before google-apps-script.gs is redeployed!
+    const existingData = await fetchAllDataFromSheets('pcb');
+    const serverCurrent = extractVisitorCountFromPayload(existingData);
+
+    if (shouldIncrement) {
+      const nextGlobalCount = Math.max(serverCurrent, 0) + 1;
+      const saveRes = await executePost(
+        url,
+        'saveSetting',
+        {
+          key: 'web_visitor_count',
+          value: { count: nextGlobalCount, updatedAt: new Date(now).toISOString() },
+        },
+        'pcb'
+      );
+      if (saveRes && saveRes.success) {
+        updateCachedVisitorCount(nextGlobalCount);
+        try {
+          localStorage.setItem(STORAGE_KEY_LAST_VISIT_TS, String(now));
+        } catch {}
+        return nextGlobalCount;
+      }
+    }
+
+    if (serverCurrent > 0) {
+      updateCachedVisitorCount(serverCurrent);
+      return serverCurrent;
     }
   } catch {
-    // Graceful fallback if Apps Script hasn't been redeployed yet or offline
+    // Offline fallback
   }
 
-  const fallbackCount = shouldIncrement ? Math.max(1, cached + (lastVisit ? 1 : 0)) : cached;
-  try {
-    localStorage.setItem(STORAGE_KEY_VISITOR_COUNT, String(fallbackCount));
-    if (shouldIncrement) localStorage.setItem(STORAGE_KEY_LAST_VISIT_TS, String(now));
-  } catch {}
-  return fallbackCount;
+  return cached;
 }
 
 /**
@@ -521,6 +584,10 @@ export function subscribeToSheetsRealtime(
     try {
       const data = await fetchAllDataFromSheets(scope);
       if (data && !isCancelled) {
+        const syncedVisitorCount = extractVisitorCountFromPayload(data);
+        if (syncedVisitorCount > 0) {
+          updateCachedVisitorCount(syncedVisitorCount);
+        }
         onData(data);
       }
     } finally {

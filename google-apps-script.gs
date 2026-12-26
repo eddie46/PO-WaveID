@@ -244,8 +244,19 @@ function getOrIncrementWebVisitorCount(ss, shouldIncrement) {
   for (let i = 1; i < rows.length; i++) {
     if (String(rows[i][0] || '').trim() === 'web_visitor_count') {
       rowIndex = i + 1;
-      const parsed = Number(rows[i][1]);
-      current = isNaN(parsed) ? 0 : Math.max(0, Math.floor(parsed));
+      const rawVal = rows[i][1];
+      let parsedCount = 0;
+      if (typeof rawVal === 'number') {
+        parsedCount = rawVal;
+      } else if (typeof rawVal === 'string') {
+        const obj = safeParseJson(rawVal, null);
+        if (obj && typeof obj === 'object' && typeof obj.count === 'number') {
+          parsedCount = obj.count;
+        } else {
+          parsedCount = Number(rawVal);
+        }
+      }
+      current = isNaN(parsedCount) ? 0 : Math.max(0, Math.floor(parsedCount));
       break;
     }
   }
@@ -254,10 +265,11 @@ function getOrIncrementWebVisitorCount(ss, shouldIncrement) {
   }
   const next = current + 1;
   const nowIso = new Date().toISOString();
+  const valJson = JSON.stringify({ count: next, updatedAt: nowIso });
   if (rowIndex > 0) {
-    sheet.getRange(rowIndex, 2, 1, 2).setValues([[String(next), nowIso]]);
+    sheet.getRange(rowIndex, 2, 1, 2).setValues([[valJson, nowIso]]);
   } else {
-    sheet.appendRow(['web_visitor_count', String(next), nowIso]);
+    sheet.appendRow(['web_visitor_count', valJson, nowIso]);
   }
   return next;
 }

@@ -31,6 +31,7 @@ import {
   fetchAllDataFromSheets,
   getCachedVisitorCount,
   recordWebVisitInSheets,
+  subscribeToVisitorCount,
 } from './services/googleSheetsSync';
 
 export default function App() {
@@ -46,6 +47,11 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
+    const unsub = subscribeToVisitorCount((count) => {
+      if (active && count > 0) {
+        setVisitorCount(count);
+      }
+    });
     recordWebVisitInSheets().then((count) => {
       if (active && count > 0) {
         setVisitorCount(count);
@@ -53,6 +59,7 @@ export default function App() {
     });
     return () => {
       active = false;
+      unsub();
     };
   }, []);
 
